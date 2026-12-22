@@ -304,23 +304,47 @@ fn extract_docx_snippet(path: &Path) -> Option<String> {
     let mut reader = XmlReader::from_str(&xml_string);
     let mut buf = Vec::new();
     let mut words = Vec::new();
+    let mut current = String::new();
     let mut total_chars = 0usize;
+
+    let flush = |current: &mut String, words: &mut Vec<String>, total_chars: &mut usize| {
+        let trimmed = current.trim();
+        if !trimmed.is_empty() {
+            *total_chars += trimmed.len() + 1;
+            words.push(trimmed.to_string());
+        }
+        current.clear();
+    };
 
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(XmlEvent::Text(e)) => {
-                if let Ok(text) = e.unescape() {
-                    let trimmed = text.trim();
-                    if !trimmed.is_empty() {
-                        total_chars += trimmed.len() + 1;
-                        words.push(trimmed.to_string());
-                        if total_chars >= 260 {
-                            break;
-                        }
+                current.push_str(&e.xml10_content());
+            }
+            Ok(XmlEvent::GeneralRef(e)) => {
+                if let Ok(Some(ch)) = e.resolve_char_ref() {
+                    current.push(ch);
+                } else {
+                    match e.xml10_content().as_ref() {
+                        "amp" => current.push('&'),
+                        "lt" => current.push('<'),
+                        "gt" => current.push('>'),
+                        "quot" => current.push('"'),
+                        "apos" => current.push('\''),
+                        _ => {}
                     }
                 }
             }
-            Ok(XmlEvent::Eof) | Err(_) => break,
+            Ok(XmlEvent::Start(_)) | Ok(XmlEvent::End(_)) | Ok(XmlEvent::Empty(_)) => {
+                flush(&mut current, &mut words, &mut total_chars);
+                if total_chars >= 260 {
+                    break;
+                }
+            }
+            Ok(XmlEvent::Eof) | Err(_) => {
+                flush(&mut current, &mut words, &mut total_chars);
+                break;
+            }
             _ => {}
         }
         buf.clear();
@@ -604,9 +628,9 @@ fn extract_zip_entry(
     let mut archive = ZipArchive::new(file)
         .map_err(|e| format!("Failed to read zip {}: {}", archive_path.display(), e))?;
 
+    let entry_index = archive.index_for_name(entry_name).unwrap_or(0);
     let mut entry = archive
-        .by_name(entry_name)
-        .or_else(|_| archive.by_index(0))
+        .by_index(entry_index)
         .map_err(|e| format!("Failed to locate entry {} in zip: {}", entry_name, e))?;
 
     if let Some(parent) = target_path.parent() {
@@ -712,456 +736,475 @@ fn cleanup_empty_parents(start: &Path, stop_at: &Path) {
     }
 }
 
-/// Opens a native OS folder picker dialog using `tauri-plugin-dialog`.
-#[tauri::command]
-pub async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
-    let folder = app.dialog().file().blocking_pick_folder();
-    Ok(folder.map(|f| f.to_string()))
-}
+/// Tauri commands exposed to the frontend and directly callable in Rust tests.
+/// Kept in a submodule so Tauri v2's `#[macro_export]` command macros do not
+/// collide with `pub fn` re-exports at the crate root.
+pub mod commands {
+    use super::*;
 
-/// Returns common Windows user folders (`Downloads`, `Desktop`, `Documents`).
-#[tauri::command]
-pub fn list_common_windows_folders() -> Vec<CommonFolder> {
-    let mut list = Vec::new();
-    if let Some(p) = dirs::download_dir() {
-        list.push(CommonFolder {
-            label: "Downloads".to_string(),
-            path: p.to_string_lossy().to_string(),
-        });
-    }
-    if let Some(p) = dirs::desktop_dir() {
-        list.push(CommonFolder {
-            label: "Desktop".to_string(),
-            path: p.to_string_lossy().to_string(),
-        });
-    }
-    if let Some(p) = dirs::document_dir() {
-        list.push(CommonFolder {
-            label: "Documents".to_string(),
-            path: p.to_string_lossy().to_string(),
-        });
-    }
-    list
-}
-
-/// Scans a local folder with SHA-256 hashing, PDF/DOCX/text snippet extraction,
-/// PE VersionInfo + Authenticode signature inspection, and protected-file safeguards.
-#[tauri::command]
-pub fn scan_folder(path: String) -> Result<Vec<ScannedFile>, String> {
-    let dir_path = PathBuf::from(&path);
-    if !dir_path.is_dir() {
-        return Err(format!("Path is not a readable directory: {}", path));
+    /// Opens a native OS folder picker dialog using `tauri-plugin-dialog`.
+    #[tauri::command]
+    pub async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
+        let folder = app.dialog().file().blocking_pick_folder();
+        Ok(folder.map(|f| f.to_string()))
     }
 
-    let entries =
-        fs::read_dir(&dir_path).map_err(|e| format!("Failed to read directory {}: {}", path, e))?;
-
-    let mut scanned = Vec::new();
-    for (idx, entry_res) in entries.enumerate() {
-        if let Ok(entry) = entry_res {
-            if let Some(item) = scan_single_file(&entry.path(), &path, idx) {
-                scanned.push(item);
-            }
+    /// Returns common Windows user folders (`Downloads`, `Desktop`, `Documents`).
+    #[tauri::command]
+    pub fn list_common_windows_folders() -> Vec<CommonFolder> {
+        let mut list = Vec::new();
+        if let Some(p) = dirs::download_dir() {
+            list.push(CommonFolder {
+                label: "Downloads".to_string(),
+                path: p.to_string_lossy().to_string(),
+            });
         }
+        if let Some(p) = dirs::desktop_dir() {
+            list.push(CommonFolder {
+                label: "Desktop".to_string(),
+                path: p.to_string_lossy().to_string(),
+            });
+        }
+        if let Some(p) = dirs::document_dir() {
+            list.push(CommonFolder {
+                label: "Documents".to_string(),
+                path: p.to_string_lossy().to_string(),
+            });
+        }
+        list
     }
 
-    scanned.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    Ok(scanned)
-}
+    /// Scans a local folder with SHA-256 hashing, PDF/DOCX/text snippet extraction,
+    /// PE VersionInfo + Authenticode signature inspection, and protected-file safeguards.
+    #[tauri::command]
+    pub fn scan_folder(path: String) -> Result<Vec<ScannedFile>, String> {
+        let dir_path = PathBuf::from(&path);
+        if !dir_path.is_dir() {
+            return Err(format!("Path is not a readable directory: {}", path));
+        }
 
-/// Loads persisted multi-batch undo history from `<baseDir>/sortforge_move_log.json`.
-#[tauri::command]
-pub fn load_move_logs(base_dir: String) -> Result<Vec<BatchLog>, String> {
-    let log_path = PathBuf::from(base_dir).join(MOVE_LOG_FILENAME);
-    Ok(read_log_file(&log_path))
-}
+        let entries = fs::read_dir(&dir_path)
+            .map_err(|e| format!("Failed to read directory {}: {}", path, e))?;
 
-/// Loads sorting rules from `<dir>/sortforge_rules.json` (empty if absent).
-pub fn load_rules_from_dir(dir: &Path) -> Result<Vec<SortingRule>, String> {
-    let rules_path = dir.join(RULES_FILENAME);
-    if !rules_path.exists() {
-        return Ok(Vec::new());
-    }
-    let raw =
-        fs::read_to_string(&rules_path).map_err(|e| format!("Failed to read rules file: {}", e))?;
-    serde_json::from_str::<Vec<SortingRule>>(&raw)
-        .map_err(|e| format!("Failed to parse rules JSON: {}", e))
-}
-
-/// Saves sorting rules to `<dir>/sortforge_rules.json`, creating `dir` if needed.
-pub fn save_rules_to_dir(dir: &Path, rules: &[SortingRule]) -> Result<(), String> {
-    fs::create_dir_all(dir).map_err(|e| format!("Failed to create app data dir: {}", e))?;
-    let rules_path = dir.join(RULES_FILENAME);
-    let serialized = serde_json::to_string_pretty(rules)
-        .map_err(|e| format!("Failed to serialize rules: {}", e))?;
-    fs::write(&rules_path, serialized).map_err(|e| format!("Failed to write rules file: {}", e))
-}
-
-fn app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path()
-        .app_data_dir()
-        .map_err(|e| format!("Failed to resolve app data dir: {}", e))
-}
-
-/// Loads persisted sorting rules from app data directory.
-#[tauri::command]
-pub fn load_rules(app: AppHandle) -> Result<Vec<SortingRule>, String> {
-    load_rules_from_dir(&app_data_dir(&app)?)
-}
-
-/// Saves custom sorting rules to app data directory.
-#[tauri::command]
-pub fn save_rules(app: AppHandle, rules: Vec<SortingRule>) -> Result<(), String> {
-    save_rules_to_dir(&app_data_dir(&app)?, &rules)
-}
-
-/// Starts a background folder watcher (`notify`) emitting `sortforge://watch-file-detected`
-/// whenever a new file is created in `path`.
-#[tauri::command]
-fn start_watch_folder(
-    app: AppHandle,
-    state: State<'_, WatchState>,
-    path: String,
-) -> Result<(), String> {
-    let watch_path = PathBuf::from(&path);
-    if !watch_path.is_dir() {
-        return Err(format!("Cannot watch non-existent directory: {}", path));
-    }
-
-    let app_handle = app.clone();
-    let watched_root = path.clone();
-
-    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        if let Ok(event) = res {
-            if matches!(event.kind, EventKind::Create(_)) {
-                for p in event.paths {
-                    if let Some(scanned) = scan_single_file(&p, &watched_root, 0) {
-                        let _ = app_handle.emit("sortforge://watch-file-detected", scanned);
-                    }
+        let mut scanned = Vec::new();
+        for (idx, entry_res) in entries.enumerate() {
+            if let Ok(entry) = entry_res {
+                if let Some(item) = scan_single_file(&entry.path(), &path, idx) {
+                    scanned.push(item);
                 }
             }
         }
-    })
-    .map_err(|e| format!("Failed to initialize folder watcher: {}", e))?;
 
-    watcher
-        .watch(&watch_path, RecursiveMode::NonRecursive)
-        .map_err(|e| format!("Failed to watch directory {}: {}", path, e))?;
-
-    let mut guard = state
-        .watcher
-        .lock()
-        .map_err(|_| "Watch state mutex poisoned".to_string())?;
-    *guard = Some(watcher);
-    Ok(())
-}
-
-/// Stops any active background folder watcher.
-#[tauri::command]
-fn stop_watch_folder(state: State<'_, WatchState>) -> Result<(), String> {
-    let mut guard = state
-        .watcher
-        .lock()
-        .map_err(|_| "Watch state mutex poisoned".to_string())?;
-    *guard = None;
-    Ok(())
-}
-
-/// Executes a dry-run sort batch on disk with conflict handling, optional
-/// individual `.exe` zipping, optional sorted subfolder zipping, and JSON log
-/// persistence to `<baseDir>/sortforge_move_log.json`.
-#[tauri::command]
-pub fn execute_sort_batch(
-    plan: Vec<DryRunItem>,
-    options: ExecuteBatchOptions,
-) -> Result<BatchLog, String> {
-    let base_dir = PathBuf::from(&options.base_dir);
-    if !base_dir.is_dir() {
-        return Err(format!(
-            "Base directory does not exist: {}",
-            options.base_dir
-        ));
+        scanned.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        Ok(scanned)
     }
 
-    let now = Utc::now();
-    // Millisecond timestamp plus a process-wide sequence number keeps ids unique
-    // even when two batches run within the same millisecond (undo filters by id).
-    static BATCH_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let seq = BATCH_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let batch_id = format!("batch-{}-{}", now.timestamp_millis(), seq);
-    let timestamp = now.to_rfc3339();
-    let mut operations: Vec<BatchOperation> = Vec::new();
+    /// Loads persisted multi-batch undo history from `<baseDir>/sortforge_move_log.json`.
+    #[tauri::command]
+    pub fn load_move_logs(base_dir: String) -> Result<Vec<BatchLog>, String> {
+        let log_path = PathBuf::from(base_dir).join(MOVE_LOG_FILENAME);
+        Ok(read_log_file(&log_path))
+    }
 
-    if options.zip_subfolders {
-        let mut grouped: BTreeMap<String, Vec<DryRunItem>> = BTreeMap::new();
-        for item in plan {
-            if item.excluded
-                || item.status.eq_ignore_ascii_case("skip")
-                || item.status.eq_ignore_ascii_case("protected")
-            {
-                continue;
-            }
-            grouped
-                .entry(item.destination.clone())
-                .or_default()
-                .push(item);
+    /// Loads sorting rules from `<dir>/sortforge_rules.json` (empty if absent).
+    pub fn load_rules_from_dir(dir: &Path) -> Result<Vec<SortingRule>, String> {
+        let rules_path = dir.join(RULES_FILENAME);
+        if !rules_path.exists() {
+            return Ok(Vec::new());
+        }
+        let raw = fs::read_to_string(&rules_path)
+            .map_err(|e| format!("Failed to read rules file: {}", e))?;
+        serde_json::from_str::<Vec<SortingRule>>(&raw)
+            .map_err(|e| format!("Failed to parse rules JSON: {}", e))
+    }
+
+    /// Saves sorting rules to `<dir>/sortforge_rules.json`, creating `dir` if needed.
+    pub fn save_rules_to_dir(dir: &Path, rules: &[SortingRule]) -> Result<(), String> {
+        fs::create_dir_all(dir).map_err(|e| format!("Failed to create app data dir: {}", e))?;
+        let rules_path = dir.join(RULES_FILENAME);
+        let serialized = serde_json::to_string_pretty(rules)
+            .map_err(|e| format!("Failed to serialize rules: {}", e))?;
+        fs::write(&rules_path, serialized).map_err(|e| format!("Failed to write rules file: {}", e))
+    }
+
+    fn app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+        app.path()
+            .app_data_dir()
+            .map_err(|e| format!("Failed to resolve app data dir: {}", e))
+    }
+
+    /// Loads persisted sorting rules from app data directory.
+    #[tauri::command]
+    pub fn load_rules(app: AppHandle) -> Result<Vec<SortingRule>, String> {
+        load_rules_from_dir(&app_data_dir(&app)?)
+    }
+
+    /// Saves custom sorting rules to app data directory.
+    #[tauri::command]
+    pub fn save_rules(app: AppHandle, rules: Vec<SortingRule>) -> Result<(), String> {
+        save_rules_to_dir(&app_data_dir(&app)?, &rules)
+    }
+
+    /// Starts a background folder watcher (`notify`) emitting `sortforge://watch-file-detected`
+    /// whenever a new file is created in `path`.
+    #[tauri::command]
+    fn start_watch_folder(
+        app: AppHandle,
+        state: State<'_, WatchState>,
+        path: String,
+    ) -> Result<(), String> {
+        let watch_path = PathBuf::from(&path);
+        if !watch_path.is_dir() {
+            return Err(format!("Cannot watch non-existent directory: {}", path));
         }
 
-        for (destination, items) in grouped {
-            let dest_folder_name = format!("{}.zip", destination);
-            let archive_path = safe_join_relative(&base_dir, &dest_folder_name)?;
-            if let Some(parent) = archive_path.parent() {
-                fs::create_dir_all(parent).map_err(|e| {
-                    format!("Failed to create parent dir {}: {}", parent.display(), e)
-                })?;
+        let app_handle = app.clone();
+        let watched_root = path.clone();
+
+        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            if let Ok(event) = res {
+                if matches!(event.kind, EventKind::Create(_)) {
+                    for p in event.paths {
+                        if let Some(scanned) = scan_single_file(&p, &watched_root, 0) {
+                            let _ = app_handle.emit("sortforge://watch-file-detected", scanned);
+                        }
+                    }
+                }
+            }
+        })
+        .map_err(|e| format!("Failed to initialize folder watcher: {}", e))?;
+
+        watcher
+            .watch(&watch_path, RecursiveMode::NonRecursive)
+            .map_err(|e| format!("Failed to watch directory {}: {}", path, e))?;
+
+        let mut guard = state
+            .watcher
+            .lock()
+            .map_err(|_| "Watch state mutex poisoned".to_string())?;
+        *guard = Some(watcher);
+        Ok(())
+    }
+
+    /// Stops any active background folder watcher.
+    #[tauri::command]
+    fn stop_watch_folder(state: State<'_, WatchState>) -> Result<(), String> {
+        let mut guard = state
+            .watcher
+            .lock()
+            .map_err(|_| "Watch state mutex poisoned".to_string())?;
+        *guard = None;
+        Ok(())
+    }
+
+    /// Executes a dry-run sort batch on disk with conflict handling, optional
+    /// individual `.exe` zipping, optional sorted subfolder zipping, and JSON log
+    /// persistence to `<baseDir>/sortforge_move_log.json`.
+    #[tauri::command]
+    pub fn execute_sort_batch(
+        plan: Vec<DryRunItem>,
+        options: ExecuteBatchOptions,
+    ) -> Result<BatchLog, String> {
+        let base_dir = PathBuf::from(&options.base_dir);
+        if !base_dir.is_dir() {
+            return Err(format!(
+                "Base directory does not exist: {}",
+                options.base_dir
+            ));
+        }
+
+        let now = Utc::now();
+        // Millisecond timestamp plus a process-wide sequence number keeps ids unique
+        // even when two batches run within the same millisecond (undo filters by id).
+        static BATCH_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = BATCH_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let batch_id = format!("batch-{}-{}", now.timestamp_millis(), seq);
+        let timestamp = now.to_rfc3339();
+        let mut operations: Vec<BatchOperation> = Vec::new();
+
+        if options.zip_subfolders {
+            let mut grouped: BTreeMap<String, Vec<DryRunItem>> = BTreeMap::new();
+            for item in plan {
+                if item.excluded
+                    || item.status.eq_ignore_ascii_case("skip")
+                    || item.status.eq_ignore_ascii_case("protected")
+                {
+                    continue;
+                }
+                grouped
+                    .entry(item.destination.clone())
+                    .or_default()
+                    .push(item);
             }
 
-            let archive_file = File::create(&archive_path).map_err(|e| {
-                format!(
-                    "Failed to create subfolder zip {}: {}",
-                    archive_path.display(),
-                    e
-                )
-            })?;
-            let mut zip = ZipWriter::new(archive_file);
-            let zip_opts =
-                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            for (destination, items) in grouped {
+                let dest_folder_name = format!("{}.zip", destination);
+                let archive_path = safe_join_relative(&base_dir, &dest_folder_name)?;
+                if let Some(parent) = archive_path.parent() {
+                    fs::create_dir_all(parent).map_err(|e| {
+                        format!("Failed to create parent dir {}: {}", parent.display(), e)
+                    })?;
+                }
 
-            let mut staged_sources: Vec<PathBuf> = Vec::new();
-            let mut staged_ops: Vec<BatchOperation> = Vec::new();
-            let mut used_entries: HashSet<String> = HashSet::new();
+                let archive_file = File::create(&archive_path).map_err(|e| {
+                    format!(
+                        "Failed to create subfolder zip {}: {}",
+                        archive_path.display(),
+                        e
+                    )
+                })?;
+                let mut zip = ZipWriter::new(archive_file);
+                let zip_opts =
+                    SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
-            for item in items {
+                let mut staged_sources: Vec<PathBuf> = Vec::new();
+                let mut staged_ops: Vec<BatchOperation> = Vec::new();
+                let mut used_entries: HashSet<String> = HashSet::new();
+
+                for item in items {
+                    let src_path = PathBuf::from(&item.current_path).join(&item.name);
+                    if !src_path.is_file() {
+                        return Err(format!("Source file missing: {}", src_path.display()));
+                    }
+
+                    let should_zip_exe =
+                        options.zip_individual_exe && item.file_type == "executable";
+                    let entry_name = unique_entry_name(
+                        &mut used_entries,
+                        &if should_zip_exe {
+                            format!("{}.zip", item.final_name)
+                        } else {
+                            item.final_name.clone()
+                        },
+                    );
+
+                    zip.start_file(&entry_name, zip_opts)
+                        .map_err(|e| format!("Failed to add {} to archive: {}", entry_name, e))?;
+
+                    if should_zip_exe {
+                        let nested = zip_file_to_bytes(&src_path, &item.final_name)?;
+                        zip.write_all(&nested)
+                            .map_err(|e| format!("Failed to write nested exe zip: {}", e))?;
+                    } else {
+                        let mut src_file = File::open(&src_path)
+                            .map_err(|e| format!("Failed to open {}: {}", src_path.display(), e))?;
+                        io::copy(&mut src_file, &mut zip).map_err(|e| {
+                            format!("Failed to compress {}: {}", src_path.display(), e)
+                        })?;
+                    }
+
+                    staged_sources.push(src_path.clone());
+                    staged_ops.push(BatchOperation {
+                        file_id: item.id,
+                        original_name: item.name,
+                        source_path: src_path.to_string_lossy().to_string(),
+                        destination_folder: dest_folder_name.clone(),
+                        destination_path: format!(
+                            "{}\\{}",
+                            archive_path.to_string_lossy(),
+                            entry_name
+                        ),
+                        action: item.status.to_uppercase(),
+                        zipped: true,
+                        sha256: item.sha256,
+                    });
+                }
+
+                zip.finish().map_err(|e| {
+                    format!(
+                        "Failed to finalize subfolder archive {}: {}",
+                        archive_path.display(),
+                        e
+                    )
+                })?;
+
+                for src in staged_sources {
+                    fs::remove_file(&src)
+                        .map_err(|e| format!("Failed to clean up {}: {}", src.display(), e))?;
+                }
+                operations.extend(staged_ops);
+            }
+        } else {
+            for item in plan {
+                if item.excluded
+                    || item.status.eq_ignore_ascii_case("skip")
+                    || item.status.eq_ignore_ascii_case("protected")
+                {
+                    continue;
+                }
+
                 let src_path = PathBuf::from(&item.current_path).join(&item.name);
                 if !src_path.is_file() {
                     return Err(format!("Source file missing: {}", src_path.display()));
                 }
 
-                let should_zip_exe = options.zip_individual_exe && item.file_type == "executable";
-                let entry_name = unique_entry_name(
-                    &mut used_entries,
-                    &if should_zip_exe {
-                        format!("{}.zip", item.final_name)
-                    } else {
-                        item.final_name.clone()
-                    },
-                );
-
-                zip.start_file(&entry_name, zip_opts)
-                    .map_err(|e| format!("Failed to add {} to archive: {}", entry_name, e))?;
-
-                if should_zip_exe {
-                    let nested = zip_file_to_bytes(&src_path, &item.final_name)?;
-                    zip.write_all(&nested)
-                        .map_err(|e| format!("Failed to write nested exe zip: {}", e))?;
-                } else {
-                    let mut src_file = File::open(&src_path)
-                        .map_err(|e| format!("Failed to open {}: {}", src_path.display(), e))?;
-                    io::copy(&mut src_file, &mut zip)
-                        .map_err(|e| format!("Failed to compress {}: {}", src_path.display(), e))?;
-                }
-
-                staged_sources.push(src_path.clone());
-                staged_ops.push(BatchOperation {
-                    file_id: item.id,
-                    original_name: item.name,
-                    source_path: src_path.to_string_lossy().to_string(),
-                    destination_folder: dest_folder_name.clone(),
-                    destination_path: format!("{}\\{}", archive_path.to_string_lossy(), entry_name),
-                    action: item.status.to_uppercase(),
-                    zipped: true,
-                    sha256: item.sha256,
-                });
-            }
-
-            zip.finish().map_err(|e| {
-                format!(
-                    "Failed to finalize subfolder archive {}: {}",
-                    archive_path.display(),
-                    e
-                )
-            })?;
-
-            for src in staged_sources {
-                fs::remove_file(&src)
-                    .map_err(|e| format!("Failed to clean up {}: {}", src.display(), e))?;
-            }
-            operations.extend(staged_ops);
-        }
-    } else {
-        for item in plan {
-            if item.excluded
-                || item.status.eq_ignore_ascii_case("skip")
-                || item.status.eq_ignore_ascii_case("protected")
-            {
-                continue;
-            }
-
-            let src_path = PathBuf::from(&item.current_path).join(&item.name);
-            if !src_path.is_file() {
-                return Err(format!("Source file missing: {}", src_path.display()));
-            }
-
-            let target_dir = safe_join_relative(&base_dir, &item.destination)?;
-            fs::create_dir_all(&target_dir).map_err(|e| {
-                format!(
-                    "Failed to create destination folder {}: {}",
-                    target_dir.display(),
-                    e
-                )
-            })?;
-
-            let should_zip_exe = options.zip_individual_exe && item.file_type == "executable";
-            let output_file_name = if should_zip_exe {
-                format!("{}.zip", item.final_name)
-            } else {
-                item.final_name.clone()
-            };
-
-            // Conflict handling: "Overwrite" replaces an existing target; every
-            // other status (Move/Rename) picks a free name so nothing is clobbered,
-            // even if the destination changed on disk since the dry run.
-            let target_path = if item.status.eq_ignore_ascii_case("overwrite") {
-                target_dir.join(&output_file_name)
-            } else {
-                unique_destination(&target_dir, &output_file_name)
-            };
-
-            if should_zip_exe {
-                zip_single_file(&src_path, &target_path, &item.final_name)?;
-                fs::remove_file(&src_path).map_err(|e| {
+                let target_dir = safe_join_relative(&base_dir, &item.destination)?;
+                fs::create_dir_all(&target_dir).map_err(|e| {
                     format!(
-                        "Failed to remove original executable {}: {}",
-                        src_path.display(),
+                        "Failed to create destination folder {}: {}",
+                        target_dir.display(),
                         e
                     )
                 })?;
-            } else {
-                move_file_safely(&src_path, &target_path)?;
-            }
 
-            operations.push(BatchOperation {
-                file_id: item.id,
-                original_name: item.name,
-                source_path: src_path.to_string_lossy().to_string(),
-                destination_folder: item.destination,
-                destination_path: target_path.to_string_lossy().to_string(),
-                action: item.status.to_uppercase(),
-                zipped: should_zip_exe,
-                sha256: item.sha256,
-            });
+                let should_zip_exe = options.zip_individual_exe && item.file_type == "executable";
+                let output_file_name = if should_zip_exe {
+                    format!("{}.zip", item.final_name)
+                } else {
+                    item.final_name.clone()
+                };
+
+                // Conflict handling: "Overwrite" replaces an existing target; every
+                // other status (Move/Rename) picks a free name so nothing is clobbered,
+                // even if the destination changed on disk since the dry run.
+                let target_path = if item.status.eq_ignore_ascii_case("overwrite") {
+                    target_dir.join(&output_file_name)
+                } else {
+                    unique_destination(&target_dir, &output_file_name)
+                };
+
+                if should_zip_exe {
+                    zip_single_file(&src_path, &target_path, &item.final_name)?;
+                    fs::remove_file(&src_path).map_err(|e| {
+                        format!(
+                            "Failed to remove original executable {}: {}",
+                            src_path.display(),
+                            e
+                        )
+                    })?;
+                } else {
+                    move_file_safely(&src_path, &target_path)?;
+                }
+
+                operations.push(BatchOperation {
+                    file_id: item.id,
+                    original_name: item.name,
+                    source_path: src_path.to_string_lossy().to_string(),
+                    destination_folder: item.destination,
+                    destination_path: target_path.to_string_lossy().to_string(),
+                    action: item.status.to_uppercase(),
+                    zipped: should_zip_exe,
+                    sha256: item.sha256,
+                });
+            }
         }
+
+        let batch_log = BatchLog {
+            batch_id,
+            timestamp,
+            total_moved: operations.len(),
+            zip_subfolders: options.zip_subfolders,
+            zip_individual_exe: options.zip_individual_exe,
+            operations,
+        };
+
+        let log_path = base_dir.join(MOVE_LOG_FILENAME);
+        let mut existing_logs = read_log_file(&log_path);
+        existing_logs.insert(0, batch_log.clone());
+        write_log_file(&log_path, &existing_logs)?;
+
+        Ok(batch_log)
     }
 
-    let batch_log = BatchLog {
-        batch_id,
-        timestamp,
-        total_moved: operations.len(),
-        zip_subfolders: options.zip_subfolders,
-        zip_individual_exe: options.zip_individual_exe,
-        operations,
-    };
+    /// Reverts a completed sort batch using either the supplied `BatchLog` or the
+    /// latest entry in `sortforge_move_log.json`, unzipping archives if needed and
+    /// updating the JSON log file on disk.
+    #[tauri::command]
+    pub fn undo_batch(
+        batch_log: Option<BatchLog>,
+        log_file_path: Option<String>,
+    ) -> Result<UndoBatchResult, String> {
+        let resolved_log_path = log_file_path.as_ref().map(PathBuf::from);
 
-    let log_path = base_dir.join(MOVE_LOG_FILENAME);
-    let mut existing_logs = read_log_file(&log_path);
-    existing_logs.insert(0, batch_log.clone());
-    write_log_file(&log_path, &existing_logs)?;
-
-    Ok(batch_log)
-}
-
-/// Reverts a completed sort batch using either the supplied `BatchLog` or the
-/// latest entry in `sortforge_move_log.json`, unzipping archives if needed and
-/// updating the JSON log file on disk.
-#[tauri::command]
-pub fn undo_batch(
-    batch_log: Option<BatchLog>,
-    log_file_path: Option<String>,
-) -> Result<UndoBatchResult, String> {
-    let resolved_log_path = log_file_path.as_ref().map(PathBuf::from);
-
-    let batch = match batch_log {
-        Some(b) => b,
-        None => {
-            let path = resolved_log_path
-                .as_ref()
-                .ok_or_else(|| "Either batchLog or logFilePath must be provided.".to_string())?;
-            let logs = read_log_file(path);
-            logs.into_iter()
-                .next()
-                .ok_or_else(|| "Move log file contains no batches to undo.".to_string())?
-        }
-    };
-
-    let mut archives_to_remove: HashSet<PathBuf> = HashSet::new();
-    let mut reverted_count = 0usize;
-
-    for op in batch.operations.iter().rev() {
-        let src_path = PathBuf::from(&op.source_path);
-        let base_stop = src_path.parent().unwrap_or_else(|| Path::new(""));
-
-        if batch.zip_subfolders {
-            let dest_path_str = op.destination_path.replace('/', "\\");
-            let split_idx = dest_path_str.rfind('\\').ok_or_else(|| {
-                format!("Invalid zipped destination path: {}", op.destination_path)
-            })?;
-            let archive_path = PathBuf::from(&dest_path_str[..split_idx]);
-            let entry_name = &dest_path_str[split_idx + 1..];
-
-            if batch.zip_individual_exe && entry_name.to_lowercase().ends_with(".exe.zip") {
-                extract_nested_zip_entry(&archive_path, entry_name, &src_path)?;
-            } else {
-                extract_zip_entry(&archive_path, entry_name, &src_path)?;
+        let batch = match batch_log {
+            Some(b) => b,
+            None => {
+                let path = resolved_log_path.as_ref().ok_or_else(|| {
+                    "Either batchLog or logFilePath must be provided.".to_string()
+                })?;
+                let logs = read_log_file(path);
+                logs.into_iter()
+                    .next()
+                    .ok_or_else(|| "Move log file contains no batches to undo.".to_string())?
             }
+        };
 
-            archives_to_remove.insert(archive_path);
-            reverted_count += 1;
-        } else if op.zipped {
-            let archive_path = PathBuf::from(&op.destination_path);
-            extract_zip_entry(&archive_path, &op.original_name, &src_path)?;
+        let mut archives_to_remove: HashSet<PathBuf> = HashSet::new();
+        let mut reverted_count = 0usize;
+
+        for op in batch.operations.iter().rev() {
+            let src_path = PathBuf::from(&op.source_path);
+            let base_stop = src_path.parent().unwrap_or_else(|| Path::new(""));
+
+            if batch.zip_subfolders {
+                let dest_path_str = op.destination_path.replace('/', "\\");
+                let split_idx = dest_path_str.rfind('\\').ok_or_else(|| {
+                    format!("Invalid zipped destination path: {}", op.destination_path)
+                })?;
+                let archive_path = PathBuf::from(&dest_path_str[..split_idx]);
+                let entry_name = &dest_path_str[split_idx + 1..];
+
+                if batch.zip_individual_exe && entry_name.to_lowercase().ends_with(".exe.zip") {
+                    extract_nested_zip_entry(&archive_path, entry_name, &src_path)?;
+                } else {
+                    extract_zip_entry(&archive_path, entry_name, &src_path)?;
+                }
+
+                archives_to_remove.insert(archive_path);
+                reverted_count += 1;
+            } else if op.zipped {
+                let archive_path = PathBuf::from(&op.destination_path);
+                extract_zip_entry(&archive_path, &op.original_name, &src_path)?;
+                if archive_path.exists() {
+                    let _ = fs::remove_file(&archive_path);
+                }
+                cleanup_empty_parents(&archive_path, base_stop);
+                reverted_count += 1;
+            } else {
+                let dest_path = PathBuf::from(&op.destination_path);
+                if dest_path.exists() {
+                    move_file_safely(&dest_path, &src_path)?;
+                    cleanup_empty_parents(&dest_path, base_stop);
+                    reverted_count += 1;
+                }
+            }
+        }
+
+        for archive_path in archives_to_remove {
             if archive_path.exists() {
                 let _ = fs::remove_file(&archive_path);
             }
-            cleanup_empty_parents(&archive_path, base_stop);
-            reverted_count += 1;
-        } else {
-            let dest_path = PathBuf::from(&op.destination_path);
-            if dest_path.exists() {
-                move_file_safely(&dest_path, &src_path)?;
-                cleanup_empty_parents(&dest_path, base_stop);
-                reverted_count += 1;
+            if let Some(first_op) = batch.operations.first() {
+                let base_stop = Path::new(&first_op.source_path)
+                    .parent()
+                    .unwrap_or_else(|| Path::new(""));
+                cleanup_empty_parents(&archive_path, base_stop);
             }
         }
-    }
 
-    for archive_path in archives_to_remove {
-        if archive_path.exists() {
-            let _ = fs::remove_file(&archive_path);
+        if let Some(log_path) = resolved_log_path {
+            if log_path.exists() {
+                let updated: Vec<BatchLog> = read_log_file(&log_path)
+                    .into_iter()
+                    .filter(|entry| entry.batch_id != batch.batch_id)
+                    .collect();
+                write_log_file(&log_path, &updated)?;
+            }
         }
-        if let Some(first_op) = batch.operations.first() {
-            let base_stop = Path::new(&first_op.source_path)
-                .parent()
-                .unwrap_or_else(|| Path::new(""));
-            cleanup_empty_parents(&archive_path, base_stop);
-        }
-    }
 
-    if let Some(log_path) = resolved_log_path {
-        if log_path.exists() {
-            let updated: Vec<BatchLog> = read_log_file(&log_path)
-                .into_iter()
-                .filter(|entry| entry.batch_id != batch.batch_id)
-                .collect();
-            write_log_file(&log_path, &updated)?;
-        }
+        Ok(UndoBatchResult {
+            undone_batch_id: batch.batch_id,
+            reverted_count,
+            timestamp: Utc::now().to_rfc3339(),
+        })
     }
+} // mod commands
 
-    Ok(UndoBatchResult {
-        undone_batch_id: batch.batch_id,
-        reverted_count,
-        timestamp: Utc::now().to_rfc3339(),
-    })
-}
+pub use commands::{
+    execute_sort_batch, list_common_windows_folders, load_move_logs, load_rules,
+    load_rules_from_dir, pick_folder, save_rules, save_rules_to_dir, scan_folder,
+    start_watch_folder, stop_watch_folder, undo_batch,
+};
 
 /// Builds and runs the SortForge Tauri application.
 pub fn run() {
@@ -1171,16 +1214,16 @@ pub fn run() {
             watcher: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
-            pick_folder,
-            list_common_windows_folders,
-            scan_folder,
-            load_move_logs,
-            load_rules,
-            save_rules,
-            start_watch_folder,
-            stop_watch_folder,
-            execute_sort_batch,
-            undo_batch
+            commands::pick_folder,
+            commands::list_common_windows_folders,
+            commands::scan_folder,
+            commands::load_move_logs,
+            commands::load_rules,
+            commands::save_rules,
+            commands::start_watch_folder,
+            commands::stop_watch_folder,
+            commands::execute_sort_batch,
+            commands::undo_batch
         ])
         .run(tauri::generate_context!())
         .expect("error while running SortForge Tauri application");
