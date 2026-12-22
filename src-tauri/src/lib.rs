@@ -22,7 +22,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 pub const MOVE_LOG_FILENAME: &str = "sortforge_move_log.json";
 pub const RULES_FILENAME: &str = "sortforge_rules.json";
 
-struct WatchState {
+pub struct WatchState {
     watcher: Mutex<Option<RecommendedWatcher>>,
 }
 
@@ -848,7 +848,7 @@ pub mod commands {
     /// Starts a background folder watcher (`notify`) emitting `sortforge://watch-file-detected`
     /// whenever a new file is created in `path`.
     #[tauri::command]
-    fn start_watch_folder(
+    pub fn start_watch_folder(
         app: AppHandle,
         state: State<'_, WatchState>,
         path: String,
@@ -888,7 +888,7 @@ pub mod commands {
 
     /// Stops any active background folder watcher.
     #[tauri::command]
-    fn stop_watch_folder(state: State<'_, WatchState>) -> Result<(), String> {
+    pub fn stop_watch_folder(state: State<'_, WatchState>) -> Result<(), String> {
         let mut guard = state
             .watcher
             .lock()
