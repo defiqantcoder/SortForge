@@ -1,0 +1,8 @@
+{
+  "name": "SortForge",
+  "description": "Smart Windows folder organizer with PE metadata inspection, dry-run preview, zipping, undo logs, Gemini AI classification, and Tauri v2 Rust commands.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

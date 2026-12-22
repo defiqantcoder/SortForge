@@ -1,0 +1,22 @@
+[package]
+name = "sortforge"
+version = "0.2.0"
+description = "SortForge — Smart Windows folder organizer with PE & Authenticode inspection, PDF/DOCX extraction, SHA-256 duplicate detection, zipping, watch mode, and undo logs."
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+pelite = "0.10"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+chrono = { version = "0.4", features = ["serde"] }
+sha2 = "0.10"
+pdf-extract = "0.7"
+quick-xml = "0.36"
+notify = "6"
+dirs = "5"
