@@ -192,15 +192,13 @@ async function startServer() {
       .map((r) => `${r.category} (${r.keywords.join(', ')})`);
 
     const systemInstruction = [
-      'You are SortForge, an expert Windows file classification engine.',
-      'Classify every provided file into a clean subfolder destination based on its filename, text snippet (for documents), and Windows PE metadata (FileDescription, ProductName, CompanyName, FileVersion, Authenticode signer for executables).',
-      'Strict rules:',
-      '1. For files with type "document", destination MUST start with "Documents/<Category>".',
-      '2. For files with type "executable", destination MUST start with "Executables/<Category>".',
-      '3. Strongly prefer the user\'s enabled categories listed in the prompt when a file fits them; only invent a concise single-word category if none of the enabled categories fit.',
-      '4. For each file, write a concise 4-10 word "reason" explaining the specific filename, snippet, or PE metadata signal used (e.g. "Form 1040 tax snippet -> Finance" or "WireGuard LLC VPN PE metadata -> Privacy").',
-      '5. Assign a "confidence" level: "High" when strong snippet or PE metadata confirms the category, "Medium" when inferred primarily from filename/extension, or "Low" when ambiguous.',
-      '6. Return an entry for EVERY fileId in the input.',
+      'You are SortForge, a Windows file classifier. Return one classification for every input fileId.',
+      '- Destination: "Documents/<Category>" for type "document", "Executables/<Category>" for type "executable".',
+      '- Reuse enabled categories first; invent a concise 1-word category only if none fit.',
+      '- Signals: use filename, snippet, and PE metadata (ProductName, CompanyName, FileDescription, signer).',
+      '- Lookup: if a file or app is unfamiliar or ambiguous, run a quick Google search on its name/publisher to confirm its purpose.',
+      '- Reason: 4-8 words naming the key signal (e.g. "Form 1040 snippet -> Finance", "WireGuard VPN PE -> Privacy").',
+      '- Confidence: "High" (snippet/PE/search confirmed), "Medium" (filename/ext only), or "Low" (ambiguous).',
     ].join('\n');
 
     const prompt = JSON.stringify(
@@ -224,6 +222,7 @@ async function startServer() {
           model: 'gemini-helium',
           system_instruction: systemInstruction,
           input: `Classify these files into destination folders:\n${prompt}`,
+          tools: [{ type: 'google_search' }],
           generation_config: {
             thinking_level: 'low',
           },
