@@ -1151,28 +1151,6 @@ pub mod commands {
         Ok(scanned)
     }
 
-    /// Recursively scans `path` and all nested subfolders, setting each file's
-    /// `current_path` to its actual parent folder so sorting and undo remain exact.
-    #[tauri::command]
-    pub fn scan_folder_recursive(path: String) -> Result<Vec<ScannedFile>, String> {
-        let dir_path = PathBuf::from(&path);
-        if !dir_path.is_dir() {
-            return Err(format!("Path is not a readable directory: {}", path));
-        }
-
-        let mut scanned = Vec::new();
-        let mut idx = 0usize;
-        scan_dir_recursive(&dir_path, true, None, &mut scanned, &mut idx);
-
-        scanned.sort_by(|a, b| {
-            a.current_path
-                .to_lowercase()
-                .cmp(&b.current_path.to_lowercase())
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
-        Ok(scanned)
-    }
-
     /// Opens an existing local directory or subfolder in the OS file manager.
     #[tauri::command]
     pub fn open_folder(path: String) -> Result<(), String> {
@@ -1673,98 +1651,8 @@ pub mod commands {
 pub use commands::{
     execute_sort_batch, list_common_windows_folders, load_move_logs, load_rules,
     load_rules_from_dir, open_folder, pick_folder, save_rules, save_rules_to_dir, scan_folder,
-    scan_folder_recursive, start_watch_folder, stop_watch_folder, undo_batch, undo_nested_archives,
+    start_watch_folder, stop_watch_folder, undo_batch, undo_nested_archives,
 };
-
-/// Detects whether a *subfolder* is a self-contained app/portable bundle
-/// (such as Ventoy) or a code/project directory whose files must stay together.
-fn detect_bundle_folder_reason(dir: &Path) -> Option<String> {
-    let entries = fs::read_dir(dir).ok()?;
-    let mut has_executable = false;
-    let mut has_support_file = false;
-    let mut has_subdir = false;
-
-    const PROJECT_MARKERS: &[&str] = &[
-        ".git",
-        "package.json",
-        "cargo.toml",
-        "pyproject.toml",
-        "requirements.txt",
-        "go.mod",
-        "cmakelists.txt",
-        "makefile",
-    ];
-    const SUPPORT_EXTS: &[&str] = &[
-        "dll", "sys", "so", "dylib", "ini", "cfg", "conf", "json", "xml", "yaml", "yml", "toml",
-        "dat", "bin", "img", "iso", "efi", "pak", "lib",
-    ];
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().to_lowercase();
-
-        if PROJECT_MARKERS.contains(&name.as_str())
-            || name.ends_with(".sln")
-            || name.ends_with(".csproj")
-        {
-            return Some("Kept together (project/repository folder)".to_string());
-        }
-
-        if path.is_dir() {
-            has_subdir = true;
-            continue;
-        }
-
-        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-            let ext_lower = ext.to_lowercase();
-            if ext_lower == "exe" || ext_lower == "msi" {
-                has_executable = true;
-            } else if SUPPORT_EXTS.contains(&ext_lower.as_str()) {
-                has_support_file = true;
-            }
-        }
-    }
-
-    if has_executable && (has_support_file || has_subdir) {
-        return Some("Kept together (portable app / multi-file bundle)".to_string());
-    }
-
-    None
-}
-
-fn scan_dir_recursive(
-    dir: &Path,
-    is_root: bool,
-    inherited_bundle_reason: Option<&str>,
-    out: &mut Vec<ScannedFile>,
-    idx: &mut usize,
-) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    let detected = if !is_root && inherited_bundle_reason.is_none() {
-        detect_bundle_folder_reason(dir)
-    } else {
-        None
-    };
-    let bundle_reason: Option<&str> = inherited_bundle_reason.or(detected.as_deref());
-
-    let dir_str = dir.to_string_lossy().to_string();
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_dir() {
-            scan_dir_recursive(&p, false, bundle_reason, out, idx);
-        } else if let Some(mut item) = scan_single_file(&p, &dir_str, *idx) {
-            if item.protected_reason.is_none() {
-                if let Some(reason) = bundle_reason {
-                    item.protected_reason = Some(reason.to_string());
-                }
-            }
-            *idx += 1;
-            out.push(item);
-        }
-    }
-}
 
 const MAX_ARCHIVE_DEPTH: usize = 16;
 const MAX_TOTAL_EXTRACTED_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB safety cap
@@ -1995,7 +1883,6 @@ pub fn run() {
             commands::open_folder,
             commands::list_common_windows_folders,
             commands::scan_folder,
-            commands::scan_folder_recursive,
             commands::load_move_logs,
             commands::load_rules,
             commands::save_rules,

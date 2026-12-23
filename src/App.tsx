@@ -281,10 +281,7 @@ export default function App() {
     setBaseDir(folderPath);
     setFolderMenuOpen(false);
     recordRecentFolder(folderPath);
-    const scanned = await fileEngine.scanFolder(
-      folderPath,
-      appSettings.subfolderMode !== 'root-only',
-    );
+    const scanned = await fileEngine.scanFolder(folderPath);
     setFiles(scanned);
     setExcludedIds(new Set());
     setManualOverrides({});
@@ -325,11 +322,7 @@ export default function App() {
     const nextPath = folderName ? `C:\\Users\\Alex\\${folderName}` : 'C:\\Users\\Alex\\SelectedFolder';
     setBaseDir(nextPath);
     recordRecentFolder(nextPath);
-    const scanned = await fileEngine.scanBrowserFileList(
-      e.target.files,
-      nextPath,
-      appSettings.includeSubfolders,
-    );
+    const scanned = await fileEngine.scanBrowserFileList(e.target.files, nextPath);
     setFiles(scanned);
     setExcludedIds(new Set());
     setManualOverrides({});
@@ -1133,10 +1126,7 @@ export default function App() {
           );
           if (isTauriRuntime()) {
             try {
-              const rescanned = await fileEngine.scanFolder(
-                folderPath,
-                appSettings.includeSubfolders,
-              );
+              const rescanned = await fileEngine.scanFolder(folderPath);
               setBaseDir(folderPath);
               setFiles(rescanned);
               recordRecentFolder(folderPath);
