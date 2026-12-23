@@ -1151,6 +1151,60 @@ pub mod commands {
         Ok(scanned)
     }
 
+    /// Recursively scans `path` and all nested subfolders, setting each file's
+    /// `current_path` to its actual parent folder so sorting and undo remain exact.
+    #[tauri::command]
+    pub fn scan_folder_recursive(path: String) -> Result<Vec<ScannedFile>, String> {
+        let dir_path = PathBuf::from(&path);
+        if !dir_path.is_dir() {
+            return Err(format!("Path is not a readable directory: {}", path));
+        }
+
+        let mut scanned = Vec::new();
+        let mut idx = 0usize;
+        scan_dir_recursive(&dir_path, &mut scanned, &mut idx);
+
+        scanned.sort_by(|a, b| {
+            a.current_path
+                .to_lowercase()
+                .cmp(&b.current_path.to_lowercase())
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        Ok(scanned)
+    }
+
+    /// Opens an existing local directory or subfolder in the OS file manager.
+    #[tauri::command]
+    pub fn open_folder(path: String) -> Result<(), String> {
+        let dir_path = PathBuf::from(&path);
+        if !dir_path.is_dir() {
+            return Err(format!("Folder does not exist: {}", path));
+        }
+
+        #[cfg(target_os = "windows")]
+        let mut cmd = {
+            let mut c = std::process::Command::new("explorer");
+            c.arg(&dir_path);
+            c
+        };
+        #[cfg(target_os = "macos")]
+        let mut cmd = {
+            let mut c = std::process::Command::new("open");
+            c.arg(&dir_path);
+            c
+        };
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let mut cmd = {
+            let mut c = std::process::Command::new("xdg-open");
+            c.arg(&dir_path);
+            c
+        };
+
+        cmd.spawn()
+            .map_err(|e| format!("Failed to open folder {}: {}", path, e))?;
+        Ok(())
+    }
+
     /// Loads persisted multi-batch undo history from `<baseDir>/sortforge_move_log.json`.
     #[tauri::command]
     pub fn load_move_logs(base_dir: String) -> Result<Vec<BatchLog>, String> {
@@ -1618,9 +1672,25 @@ pub mod commands {
 
 pub use commands::{
     execute_sort_batch, list_common_windows_folders, load_move_logs, load_rules,
-    load_rules_from_dir, pick_folder, save_rules, save_rules_to_dir, scan_folder,
-    start_watch_folder, stop_watch_folder, undo_batch, undo_nested_archives,
+    load_rules_from_dir, open_folder, pick_folder, save_rules, save_rules_to_dir, scan_folder,
+    scan_folder_recursive, start_watch_folder, stop_watch_folder, undo_batch, undo_nested_archives,
 };
+
+fn scan_dir_recursive(dir: &Path, out: &mut Vec<ScannedFile>, idx: &mut usize) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let dir_str = dir.to_string_lossy().to_string();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            scan_dir_recursive(&p, out, idx);
+        } else if let Some(item) = scan_single_file(&p, &dir_str, *idx) {
+            *idx += 1;
+            out.push(item);
+        }
+    }
+}
 
 const MAX_ARCHIVE_DEPTH: usize = 16;
 const MAX_TOTAL_EXTRACTED_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB safety cap
@@ -1848,8 +1918,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::pick_folder,
+            commands::open_folder,
             commands::list_common_windows_folders,
             commands::scan_folder,
+            commands::scan_folder_recursive,
             commands::load_move_logs,
             commands::load_rules,
             commands::save_rules,

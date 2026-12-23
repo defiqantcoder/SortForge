@@ -481,6 +481,20 @@ export function SettingsModal({
 
             <div className="space-y-2 pt-1">
               <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer">
+                <span>Include subfolders when scanning</span>
+                <input
+                  type="checkbox"
+                  checked={appSettings.includeSubfolders}
+                  onChange={(e) =>
+                    onUpdateAppSettings({
+                      ...appSettings,
+                      includeSubfolders: e.target.checked,
+                    })
+                  }
+                  className="accent-indigo-500 w-4 h-4 rounded"
+                />
+              </label>
+              <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer">
                 <span>Zip sorted subfolders</span>
                 <input
                   type="checkbox"

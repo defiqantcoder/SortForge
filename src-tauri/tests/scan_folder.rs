@@ -304,3 +304,27 @@ fn errors_for_missing_directory_or_file_path() {
     let err = scan_folder(dir.path().join("file.txt").to_string_lossy().to_string()).unwrap_err();
     assert!(err.contains("not a readable directory"), "{err}");
 }
+
+#[test]
+fn scan_folder_recursive_walks_nested_subfolders_with_exact_parent_paths() {
+    use sortforge_lib::scan_folder_recursive;
+
+    let dir = tempdir().unwrap();
+    write(dir.path(), "root.txt", b"root");
+    write(dir.path(), "SubA/alpha.txt", b"a");
+    write(dir.path(), "SubA/Deep/beta.txt", b"b");
+    write(dir.path(), MOVE_LOG_FILENAME, b"[]");
+
+    let files = scan_folder_recursive(dir.path().to_string_lossy().to_string()).unwrap();
+    let names: Vec<_> = files.iter().map(|f| f.name.as_str()).collect();
+    assert!(names.contains(&"root.txt"));
+    assert!(names.contains(&"alpha.txt"));
+    assert!(names.contains(&"beta.txt"));
+    assert!(!names.contains(&MOVE_LOG_FILENAME));
+
+    let beta = find(&files, "beta.txt");
+    assert_eq!(
+        beta.current_path,
+        dir.path().join("SubA").join("Deep").to_string_lossy()
+    );
+}

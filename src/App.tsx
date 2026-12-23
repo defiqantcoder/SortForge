@@ -281,7 +281,7 @@ export default function App() {
     setBaseDir(folderPath);
     setFolderMenuOpen(false);
     recordRecentFolder(folderPath);
-    const scanned = await fileEngine.scanFolder(folderPath);
+    const scanned = await fileEngine.scanFolder(folderPath, appSettings.includeSubfolders);
     setFiles(scanned);
     setExcludedIds(new Set());
     setManualOverrides({});
@@ -322,7 +322,11 @@ export default function App() {
     const nextPath = folderName ? `C:\\Users\\Alex\\${folderName}` : 'C:\\Users\\Alex\\SelectedFolder';
     setBaseDir(nextPath);
     recordRecentFolder(nextPath);
-    const scanned = await fileEngine.scanBrowserFileList(e.target.files, nextPath);
+    const scanned = await fileEngine.scanBrowserFileList(
+      e.target.files,
+      nextPath,
+      appSettings.includeSubfolders,
+    );
     setFiles(scanned);
     setExcludedIds(new Set());
     setManualOverrides({});
@@ -1047,6 +1051,23 @@ export default function App() {
               onToggleFolder={(folder, currentlyOpen) =>
                 setExpandedFolders((p) => ({ ...p, [folder]: !currentlyOpen }))
               }
+              onOpenFolder={async (relativeFolder) => {
+                const target = relativeFolder
+                  ? `${baseDir.replace(/[\\/]+$/, '')}\\${relativeFolder.replace(/\//g, '\\')}`
+                  : baseDir;
+                if (!isTauriRuntime()) {
+                  showToast(`Desktop app opens ${target} in File Explorer.`, 'warn');
+                  return;
+                }
+                try {
+                  await fileEngine.openFolder(target);
+                } catch (err) {
+                  showToast(
+                    err instanceof Error ? err.message : `Failed to open ${target}.`,
+                    'warn',
+                  );
+                }
+              }}
             />
           )}
 
@@ -1109,7 +1130,10 @@ export default function App() {
           );
           if (isTauriRuntime()) {
             try {
-              const rescanned = await fileEngine.scanFolder(folderPath);
+              const rescanned = await fileEngine.scanFolder(
+                folderPath,
+                appSettings.includeSubfolders,
+              );
               setBaseDir(folderPath);
               setFiles(rescanned);
               recordRecentFolder(folderPath);

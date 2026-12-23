@@ -201,6 +201,7 @@ export interface AppSettings {
   geminiModel: string;
   enableGoogleSearch: boolean;
   archiveFormat: ArchiveFormat;
+  includeSubfolders: boolean;
 }
 
 export interface GeminiClassifyOptions {
@@ -245,6 +246,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   geminiModel: 'gemini-helium',
   enableGoogleSearch: true,
   archiveFormat: 'zip',
+  includeSubfolders: true,
 };
 
 export const COMMON_WINDOWS_FOLDERS = [
@@ -787,9 +789,19 @@ export const fileEngine = {
    * Scans a native Windows folder when running inside Tauri v2:
    * `invoke<ScannedFile[]>('scan_folder', { path })`
    */
-  async scanFolder(path: string): Promise<ScannedFile[]> {
+  async openFolder(path: string): Promise<void> {
+    if (!isTauriRuntime()) {
+      throw new Error('Opening folders in Explorer requires the SortForge desktop app.');
+    }
+    await invokeTauri('open_folder', { path });
+  },
+
+  async scanFolder(path: string, includeSubfolders = false): Promise<ScannedFile[]> {
     if (isTauriRuntime()) {
-      return invokeTauri<ScannedFile[]>('scan_folder', { path });
+      return invokeTauri<ScannedFile[]>(
+        includeSubfolders ? 'scan_folder_recursive' : 'scan_folder',
+        { path },
+      );
     }
     return this.loadSampleWindowsFolder(path);
   },
@@ -1036,10 +1048,22 @@ export const fileEngine = {
   async scanBrowserFileList(
     fileList: FileList | File[] | null,
     basePath = 'C:\\Users\\Alex\\SelectedFolder',
+    includeSubfolders = true,
   ): Promise<ScannedFile[]> {
-    const arr = Array.from(fileList || []).slice(0, 40);
+    const rawArr = Array.from(fileList || []).filter((f) => {
+      if (includeSubfolders) return true;
+      const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || '';
+      return rel.split('/').filter(Boolean).length <= 2;
+    });
+    const arr = rawArr.slice(0, 120);
     return Promise.all(
       arr.map(async (f, idx): Promise<ScannedFile> => {
+        const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || '';
+        const parts = rel.split('/').filter(Boolean);
+        // Preserve nested subfolder path relative to the uploaded root folder.
+        const subParts = parts.length > 2 ? parts.slice(1, -1) : [];
+        const fileParentPath =
+          subParts.length > 0 ? `${basePath}\\${subParts.join('\\')}` : basePath;
         const ext = f.name.includes('.')
           ? '.' + f.name.split('.').pop()!.toLowerCase()
           : '';
@@ -1071,7 +1095,7 @@ export const fileEngine = {
           size: formatBytes(f.size),
           sizeBytes: f.size,
           sha256,
-          currentPath: basePath,
+          currentPath: fileParentPath,
           type: isExe ? 'executable' : 'document',
           snippet,
           peMetadata: isExe
@@ -1624,6 +1648,10 @@ export const fileEngine = {
           ? stored.enableGoogleSearch
           : DEFAULT_APP_SETTINGS.enableGoogleSearch,
       archiveFormat: validFormat,
+      includeSubfolders:
+        typeof stored.includeSubfolders === 'boolean'
+          ? stored.includeSubfolders
+          : DEFAULT_APP_SETTINGS.includeSubfolders,
     };
   },
 
