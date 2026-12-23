@@ -133,7 +133,7 @@ export function SettingsModal({
     setTestState({ status: 'idle' });
     onNotify(
       cleanedKey
-        ? 'Gemini API settings saved locally.'
+        ? 'Gemini API key applied for this session only (not saved to disk).'
         : 'Custom API key cleared; server .env key will be used when available.',
     );
   };
@@ -145,7 +145,7 @@ export function SettingsModal({
       geminiApiKey: '',
     });
     setTestState({ status: 'idle' });
-    onNotify('Gemini API key removed from local storage.');
+    onNotify('Gemini API key cleared from this session.');
   };
 
   const handleTestConnection = async () => {
@@ -286,9 +286,9 @@ export function SettingsModal({
                 </button>
               </div>
               <p className="text-[11px] text-slate-500 leading-relaxed">
-                Stored only in this browser&apos;s local storage and sent via the{' '}
+                Kept in memory for this session only (never saved to localStorage) and sent via the{' '}
                 <code className="text-slate-400">x-gemini-api-key</code> header to your local
-                SortForge server. For production, prefer setting{' '}
+                SortForge server. For persistent setup, set{' '}
                 <code className="text-slate-400">GEMINI_API_KEY</code> in <code className="text-slate-400">.env</code>.
               </p>
             </div>

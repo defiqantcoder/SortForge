@@ -177,6 +177,17 @@ pub struct UndoBatchResult {
     pub timestamp: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnzipRecursiveResult {
+    pub folder_path: String,
+    pub archives_processed: usize,
+    pub restored_files: usize,
+    pub archives_removed: usize,
+    pub max_depth_reached: usize,
+    pub errors: Vec<String>,
+}
+
 fn format_file_size(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = 1024.0 * 1024.0;
@@ -1140,6 +1151,38 @@ pub mod commands {
         Ok(scanned)
     }
 
+    /// Opens an existing local directory or subfolder in the OS file manager.
+    #[tauri::command]
+    pub fn open_folder(path: String) -> Result<(), String> {
+        let dir_path = PathBuf::from(&path);
+        if !dir_path.is_dir() {
+            return Err(format!("Folder does not exist: {}", path));
+        }
+
+        #[cfg(target_os = "windows")]
+        let mut cmd = {
+            let mut c = std::process::Command::new("explorer");
+            c.arg(&dir_path);
+            c
+        };
+        #[cfg(target_os = "macos")]
+        let mut cmd = {
+            let mut c = std::process::Command::new("open");
+            c.arg(&dir_path);
+            c
+        };
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let mut cmd = {
+            let mut c = std::process::Command::new("xdg-open");
+            c.arg(&dir_path);
+            c
+        };
+
+        cmd.spawn()
+            .map_err(|e| format!("Failed to open folder {}: {}", path, e))?;
+        Ok(())
+    }
+
     /// Loads persisted multi-batch undo history from `<baseDir>/sortforge_move_log.json`.
     #[tauri::command]
     pub fn load_move_logs(base_dir: String) -> Result<Vec<BatchLog>, String> {
@@ -1524,13 +1567,309 @@ pub mod commands {
             timestamp: Utc::now().to_rfc3339(),
         })
     }
+
+    /// Recursively extracts layered `.zip`, `.7z`, `.tar.gz`, and `.tgz` archives
+    /// inside `folder_path`, unwinding nested folder/subfolder/executable archives
+    /// safely with zip-slip protection, depth limits, and total-byte caps.
+    #[tauri::command]
+    pub fn undo_nested_archives(
+        folder_path: String,
+        remove_archives: bool,
+    ) -> Result<UnzipRecursiveResult, String> {
+        let root = PathBuf::from(&folder_path);
+        if !root.is_dir() {
+            return Err(format!("Path is not a readable directory: {}", folder_path));
+        }
+
+        let mut queue: std::collections::VecDeque<(PathBuf, usize)> =
+            std::collections::VecDeque::new();
+        collect_archives_recursive(&root, 1, &mut queue);
+
+        let mut archives_processed = 0usize;
+        let mut restored_files = 0usize;
+        let mut archives_removed = 0usize;
+        let mut max_depth_reached = 0usize;
+        let mut total_extracted_bytes = 0u64;
+        let mut errors: Vec<String> = Vec::new();
+
+        while let Some((archive_path, depth)) = queue.pop_front() {
+            if depth > MAX_ARCHIVE_DEPTH {
+                errors.push(format!(
+                    "Skipped {} (exceeded max nesting depth of {})",
+                    archive_path.display(),
+                    MAX_ARCHIVE_DEPTH
+                ));
+                continue;
+            }
+            if !archive_path.is_file() {
+                continue;
+            }
+
+            let Some(format) = detect_archive_format(&archive_path) else {
+                continue;
+            };
+
+            match extract_archive_safely(&archive_path, format, &mut total_extracted_bytes) {
+                Ok(extracted) => {
+                    archives_processed += 1;
+                    if depth > max_depth_reached {
+                        max_depth_reached = depth;
+                    }
+                    for path in extracted {
+                        if detect_archive_format(&path).is_some() {
+                            queue.push_back((path, depth + 1));
+                        } else {
+                            restored_files += 1;
+                        }
+                    }
+                    if remove_archives {
+                        match fs::remove_file(&archive_path) {
+                            Ok(()) => archives_removed += 1,
+                            Err(e) => errors.push(format!(
+                                "Extracted {} but failed to remove archive: {}",
+                                archive_path.display(),
+                                e
+                            )),
+                        }
+                    }
+                }
+                Err(e) => errors.push(format!("{}: {}", archive_path.display(), e)),
+            }
+        }
+
+        Ok(UnzipRecursiveResult {
+            folder_path,
+            archives_processed,
+            restored_files,
+            archives_removed,
+            max_depth_reached,
+            errors,
+        })
+    }
 } // mod commands
 
 pub use commands::{
     execute_sort_batch, list_common_windows_folders, load_move_logs, load_rules,
-    load_rules_from_dir, pick_folder, save_rules, save_rules_to_dir, scan_folder,
-    start_watch_folder, stop_watch_folder, undo_batch,
+    load_rules_from_dir, open_folder, pick_folder, save_rules, save_rules_to_dir, scan_folder,
+    start_watch_folder, stop_watch_folder, undo_batch, undo_nested_archives,
 };
+
+const MAX_ARCHIVE_DEPTH: usize = 16;
+const MAX_TOTAL_EXTRACTED_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB safety cap
+
+fn detect_archive_format(path: &Path) -> Option<ArchiveFormat> {
+    let name = path.file_name()?.to_string_lossy().to_lowercase();
+    if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
+        Some(ArchiveFormat::TarGz)
+    } else if name.ends_with(".7z") {
+        Some(ArchiveFormat::SevenZ)
+    } else if name.ends_with(".zip") {
+        Some(ArchiveFormat::Zip)
+    } else {
+        None
+    }
+}
+
+fn strip_archive_extension(name: &str) -> &str {
+    let lower = name.to_lowercase();
+    for suffix in [".tar.gz", ".tgz", ".7z", ".zip"] {
+        if lower.ends_with(suffix) {
+            return &name[..name.len() - suffix.len()];
+        }
+    }
+    name
+}
+
+fn collect_archives_recursive(
+    dir: &Path,
+    depth: usize,
+    queue: &mut std::collections::VecDeque<(PathBuf, usize)>,
+) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    paths.sort();
+    for p in paths {
+        if p.is_dir() {
+            collect_archives_recursive(&p, depth, queue);
+        } else if p.is_file() && detect_archive_format(&p).is_some() {
+            queue.push_back((p, depth));
+        }
+    }
+}
+
+fn write_limited_file(
+    reader: &mut dyn Read,
+    target_path: &Path,
+    total_bytes: &mut u64,
+) -> Result<(), String> {
+    ensure_parent_dir(target_path)?;
+    let mut out = File::create(target_path)
+        .map_err(|e| format!("Failed to create {}: {}", target_path.display(), e))?;
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("Failed reading archive entry: {}", e))?;
+        if n == 0 {
+            break;
+        }
+        *total_bytes = total_bytes.saturating_add(n as u64);
+        if *total_bytes > MAX_TOTAL_EXTRACTED_BYTES {
+            let _ = fs::remove_file(target_path);
+            return Err("Extraction aborted: total size limit (2 GiB) exceeded".to_string());
+        }
+        out.write_all(&buf[..n])
+            .map_err(|e| format!("Failed writing {}: {}", target_path.display(), e))?;
+    }
+    Ok(())
+}
+
+fn resolve_extract_target(base_dir: &Path, raw_entry_name: &str) -> Result<PathBuf, String> {
+    let joined = safe_join_relative(base_dir, raw_entry_name)?;
+    if joined.exists() {
+        let parent = joined.parent().unwrap_or(base_dir);
+        let name = joined
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "restored".to_string());
+        Ok(unique_destination(parent, &name))
+    } else {
+        Ok(joined)
+    }
+}
+
+/// Safely extracts an archive into either its parent directory (when wrapping a
+/// single file matching the archive stem, e.g. `tool.exe.zip` -> `tool.exe`) or
+/// into a sibling folder `<parent>/<stem>/`. Returns all created file paths.
+fn extract_archive_safely(
+    archive_path: &Path,
+    format: ArchiveFormat,
+    total_bytes: &mut u64,
+) -> Result<Vec<PathBuf>, String> {
+    let parent_dir = archive_path.parent().unwrap_or_else(|| Path::new("."));
+    let archive_name = archive_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .ok_or_else(|| "Invalid archive filename".to_string())?;
+    let stem = strip_archive_extension(&archive_name);
+
+    let mut created: Vec<PathBuf> = Vec::new();
+
+    match format {
+        ArchiveFormat::Zip | ArchiveFormat::ZipStore => {
+            let file =
+                File::open(archive_path).map_err(|e| format!("Failed to open zip: {}", e))?;
+            let mut archive =
+                ZipArchive::new(file).map_err(|e| format!("Failed to parse zip: {}", e))?;
+
+            let mut file_indices: Vec<(usize, String)> = Vec::new();
+            for i in 0..archive.len() {
+                let entry = archive
+                    .by_index(i)
+                    .map_err(|e| format!("Failed to inspect zip entry {}: {}", i, e))?;
+                if entry.is_dir() {
+                    continue;
+                }
+                let entry_name = entry
+                    .name()
+                    .map_err(|e| format!("Invalid zip entry name: {}", e))?
+                    .into_owned();
+                file_indices.push((i, entry_name));
+            }
+
+            let is_single_wrapped =
+                file_indices.len() == 1 && file_indices[0].1.eq_ignore_ascii_case(stem);
+            let target_root = if is_single_wrapped {
+                parent_dir.to_path_buf()
+            } else {
+                safe_join_relative(parent_dir, stem)?
+            };
+
+            for (idx, entry_name) in file_indices {
+                let target_path = resolve_extract_target(&target_root, &entry_name)?;
+                let mut entry = archive
+                    .by_index(idx)
+                    .map_err(|e| format!("Failed to read zip entry {}: {}", entry_name, e))?;
+                write_limited_file(&mut entry, &target_path, total_bytes)?;
+                created.push(target_path);
+            }
+        }
+        ArchiveFormat::SevenZ => {
+            let mut reader =
+                sevenz_rust2::ArchiveReader::open(archive_path, sevenz_rust2::Password::empty())
+                    .map_err(|e| format!("Failed to open 7z: {}", e))?;
+            let entry_names: Vec<String> = reader
+                .archive()
+                .files
+                .iter()
+                .filter(|f| !f.is_directory())
+                .map(|f| f.name().to_string())
+                .collect();
+
+            let is_single_wrapped =
+                entry_names.len() == 1 && entry_names[0].eq_ignore_ascii_case(stem);
+            let target_root = if is_single_wrapped {
+                parent_dir.to_path_buf()
+            } else {
+                safe_join_relative(parent_dir, stem)?
+            };
+
+            for entry_name in entry_names {
+                let target_path = resolve_extract_target(&target_root, &entry_name)?;
+                let bytes = reader
+                    .read_file(&entry_name)
+                    .map_err(|e| format!("Failed to read {} from 7z: {}", entry_name, e))?;
+                write_limited_file(&mut io::Cursor::new(bytes), &target_path, total_bytes)?;
+                created.push(target_path);
+            }
+        }
+        ArchiveFormat::TarGz => {
+            let file =
+                File::open(archive_path).map_err(|e| format!("Failed to open tar.gz: {}", e))?;
+            let gz = flate2::read::GzDecoder::new(file);
+            let mut archive = tar::Archive::new(gz);
+            let mut entries_list: Vec<(String, Vec<u8>)> = Vec::new();
+            for entry_res in archive
+                .entries()
+                .map_err(|e| format!("Failed to read tar.gz entries: {}", e))?
+            {
+                let mut entry =
+                    entry_res.map_err(|e| format!("Failed reading tar.gz entry: {}", e))?;
+                if entry.header().entry_type().is_dir() {
+                    continue;
+                }
+                let entry_name = entry
+                    .path()
+                    .map_err(|e| format!("Invalid tar.gz entry path: {}", e))?
+                    .to_string_lossy()
+                    .to_string();
+                let mut data = Vec::new();
+                entry
+                    .read_to_end(&mut data)
+                    .map_err(|e| format!("Failed reading {} from tar.gz: {}", entry_name, e))?;
+                entries_list.push((entry_name, data));
+            }
+
+            let is_single_wrapped =
+                entries_list.len() == 1 && entries_list[0].0.eq_ignore_ascii_case(stem);
+            let target_root = if is_single_wrapped {
+                parent_dir.to_path_buf()
+            } else {
+                safe_join_relative(parent_dir, stem)?
+            };
+
+            for (entry_name, data) in entries_list {
+                let target_path = resolve_extract_target(&target_root, &entry_name)?;
+                write_limited_file(&mut io::Cursor::new(data), &target_path, total_bytes)?;
+                created.push(target_path);
+            }
+        }
+    }
+
+    Ok(created)
+}
 
 /// Builds and runs the SortForge Tauri application.
 pub fn run() {
@@ -1541,6 +1880,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::pick_folder,
+            commands::open_folder,
             commands::list_common_windows_folders,
             commands::scan_folder,
             commands::load_move_logs,
@@ -1549,7 +1889,8 @@ pub fn run() {
             commands::start_watch_folder,
             commands::stop_watch_folder,
             commands::execute_sort_batch,
-            commands::undo_batch
+            commands::undo_batch,
+            commands::undo_nested_archives
         ])
         .run(tauri::generate_context!())
         .expect("error while running SortForge Tauri application");

@@ -165,6 +165,25 @@ export interface UndoBatchResult {
   timestamp: string;
 }
 
+export interface UnzipRecursiveResult {
+  folderPath: string;
+  archivesProcessed: number;
+  restoredFiles: number;
+  archivesRemoved: number;
+  maxDepthReached: number;
+  errors: string[];
+}
+
+export function isArchiveFilename(name: string): boolean {
+  const lower = name.trim().toLowerCase();
+  return (
+    lower.endsWith('.zip') ||
+    lower.endsWith('.7z') ||
+    lower.endsWith('.tar.gz') ||
+    lower.endsWith('.tgz')
+  );
+}
+
 export interface SortedTreeItem {
   name: string;
   zipped: boolean;
@@ -768,6 +787,13 @@ export const fileEngine = {
    * Scans a native Windows folder when running inside Tauri v2:
    * `invoke<ScannedFile[]>('scan_folder', { path })`
    */
+  async openFolder(path: string): Promise<void> {
+    if (!isTauriRuntime()) {
+      throw new Error('Opening folders in Explorer requires the SortForge desktop app.');
+    }
+    await invokeTauri('open_folder', { path });
+  },
+
   async scanFolder(path: string): Promise<ScannedFile[]> {
     if (isTauriRuntime()) {
       return invokeTauri<ScannedFile[]>('scan_folder', { path });
@@ -1018,7 +1044,12 @@ export const fileEngine = {
     fileList: FileList | File[] | null,
     basePath = 'C:\\Users\\Alex\\SelectedFolder',
   ): Promise<ScannedFile[]> {
-    const arr = Array.from(fileList || []).slice(0, 40);
+    // Only scan top-level files so subfolders (e.g. Ventoy, Win11Debloat, repos) stay intact.
+    const topLevel = Array.from(fileList || []).filter((f) => {
+      const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || '';
+      return !rel || rel.split('/').filter(Boolean).length <= 2;
+    });
+    const arr = topLevel.slice(0, 60);
     return Promise.all(
       arr.map(async (f, idx): Promise<ScannedFile> => {
         const ext = f.name.includes('.')
@@ -1444,6 +1475,19 @@ export const fileEngine = {
     };
   },
 
+  async undoNestedArchives(
+    folderPath: string,
+    removeArchives: boolean,
+  ): Promise<UnzipRecursiveResult> {
+    if (!isTauriRuntime()) {
+      throw new Error('Recursive archive extraction requires the SortForge desktop app.');
+    }
+    return invokeTauri<UnzipRecursiveResult>('undo_nested_archives', {
+      folderPath,
+      removeArchives,
+    });
+  },
+
   async undoBatchAsync(
     lastBatch: BatchLog,
     baseDir?: string,
@@ -1581,8 +1625,9 @@ export const fileEngine = {
     const validFormat = ARCHIVE_FORMAT_OPTIONS.some((o) => o.id === stored.archiveFormat)
       ? (stored.archiveFormat as ArchiveFormat)
       : DEFAULT_APP_SETTINGS.archiveFormat;
-    return {
-      geminiApiKey: typeof stored.geminiApiKey === 'string' ? stored.geminiApiKey : '',
+    const loaded: AppSettings = {
+      // Never persist or restore API keys from cleartext localStorage (session-only).
+      geminiApiKey: '',
       geminiModel:
         typeof stored.geminiModel === 'string' && stored.geminiModel.trim()
           ? stored.geminiModel
@@ -1593,10 +1638,24 @@ export const fileEngine = {
           : DEFAULT_APP_SETTINGS.enableGoogleSearch,
       archiveFormat: validFormat,
     };
+    // Scrub any legacy key that may have been stored by an earlier version.
+    if ('geminiApiKey' in stored && stored.geminiApiKey) {
+      writeLocalStorage(STORAGE_KEYS.settings, {
+        geminiModel: loaded.geminiModel,
+        enableGoogleSearch: loaded.enableGoogleSearch,
+        archiveFormat: loaded.archiveFormat,
+      });
+    }
+    return loaded;
   },
 
   saveSettings(settings: AppSettings): void {
-    writeLocalStorage(STORAGE_KEYS.settings, settings);
+    // Only persist non-sensitive preferences; keep geminiApiKey strictly in memory.
+    writeLocalStorage(STORAGE_KEYS.settings, {
+      geminiModel: settings.geminiModel,
+      enableGoogleSearch: settings.enableGoogleSearch,
+      archiveFormat: settings.archiveFormat,
+    });
   },
 
   clearRecentFolders(): void {
