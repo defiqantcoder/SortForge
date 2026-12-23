@@ -1625,8 +1625,9 @@ export const fileEngine = {
     const validFormat = ARCHIVE_FORMAT_OPTIONS.some((o) => o.id === stored.archiveFormat)
       ? (stored.archiveFormat as ArchiveFormat)
       : DEFAULT_APP_SETTINGS.archiveFormat;
-    return {
-      geminiApiKey: typeof stored.geminiApiKey === 'string' ? stored.geminiApiKey : '',
+    const loaded: AppSettings = {
+      // Never persist or restore API keys from cleartext localStorage (session-only).
+      geminiApiKey: '',
       geminiModel:
         typeof stored.geminiModel === 'string' && stored.geminiModel.trim()
           ? stored.geminiModel
@@ -1637,10 +1638,24 @@ export const fileEngine = {
           : DEFAULT_APP_SETTINGS.enableGoogleSearch,
       archiveFormat: validFormat,
     };
+    // Scrub any legacy key that may have been stored by an earlier version.
+    if ('geminiApiKey' in stored && stored.geminiApiKey) {
+      writeLocalStorage(STORAGE_KEYS.settings, {
+        geminiModel: loaded.geminiModel,
+        enableGoogleSearch: loaded.enableGoogleSearch,
+        archiveFormat: loaded.archiveFormat,
+      });
+    }
+    return loaded;
   },
 
   saveSettings(settings: AppSettings): void {
-    writeLocalStorage(STORAGE_KEYS.settings, settings);
+    // Only persist non-sensitive preferences; keep geminiApiKey strictly in memory.
+    writeLocalStorage(STORAGE_KEYS.settings, {
+      geminiModel: settings.geminiModel,
+      enableGoogleSearch: settings.enableGoogleSearch,
+      archiveFormat: settings.archiveFormat,
+    });
   },
 
   clearRecentFolders(): void {
