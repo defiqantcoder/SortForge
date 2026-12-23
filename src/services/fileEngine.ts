@@ -10,6 +10,55 @@
 export type FileKind = 'document' | 'executable';
 export type AiMode = 'off' | 'gemini' | 'ollama';
 export type ConflictMode = 'Rename' | 'Skip' | 'Overwrite';
+export type ArchiveFormat = 'zip' | 'zip-store' | '7z' | 'tar.gz';
+
+export interface ArchiveFormatOption {
+  id: ArchiveFormat;
+  label: string;
+  ext: '.zip' | '.7z' | '.tar.gz';
+  description: string;
+  exeSavingsRatio: number;
+  docSavingsRatio: number;
+}
+
+export const ARCHIVE_FORMAT_OPTIONS: readonly ArchiveFormatOption[] = [
+  {
+    id: 'zip',
+    label: 'ZIP (Deflate)',
+    ext: '.zip',
+    description: 'Balanced speed & universal Windows support',
+    exeSavingsRatio: 0.18,
+    docSavingsRatio: 0.42,
+  },
+  {
+    id: '7z',
+    label: '7-Zip (LZMA2)',
+    ext: '.7z',
+    description: 'Strongest compression ratio (pure Rust)',
+    exeSavingsRatio: 0.24,
+    docSavingsRatio: 0.52,
+  },
+  {
+    id: 'tar.gz',
+    label: 'Tar + Gzip (.tar.gz)',
+    ext: '.tar.gz',
+    description: 'Cross-platform compressed tarball',
+    exeSavingsRatio: 0.19,
+    docSavingsRatio: 0.44,
+  },
+  {
+    id: 'zip-store',
+    label: 'ZIP (Stored / Fastest)',
+    ext: '.zip',
+    description: 'No compression — instant archiving',
+    exeSavingsRatio: 0,
+    docSavingsRatio: 0,
+  },
+] as const;
+
+export function getArchiveFormatOption(format?: ArchiveFormat): ArchiveFormatOption {
+  return ARCHIVE_FORMAT_OPTIONS.find((opt) => opt.id === format) ?? ARCHIVE_FORMAT_OPTIONS[0];
+}
 export type DryRunStatus = 'Move' | 'Rename' | 'Skip' | 'Overwrite' | 'Excluded' | 'Protected';
 export type ConfidenceLevel = 'High' | 'Medium' | 'Low';
 export type WatchModeBehavior = 'queue' | 'auto';
@@ -86,6 +135,7 @@ export interface ExecuteBatchOptions {
   zipSubfolders: boolean;
   zipIndividualExe: boolean;
   baseDir: string;
+  archiveFormat?: ArchiveFormat;
 }
 
 export interface BatchOperation {
@@ -105,6 +155,7 @@ export interface BatchLog {
   totalMoved: number;
   zipSubfolders: boolean;
   zipIndividualExe: boolean;
+  archiveFormat?: ArchiveFormat;
   operations: BatchOperation[];
 }
 
@@ -130,6 +181,7 @@ export interface AppSettings {
   geminiApiKey: string;
   geminiModel: string;
   enableGoogleSearch: boolean;
+  archiveFormat: ArchiveFormat;
 }
 
 export interface GeminiClassifyOptions {
@@ -173,6 +225,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   geminiApiKey: '',
   geminiModel: 'gemini-helium',
   enableGoogleSearch: true,
+  archiveFormat: 'zip',
 };
 
 export const COMMON_WINDOWS_FOLDERS = [
@@ -441,7 +494,7 @@ export function normalizeGeminiClassifications(
  */
 export function computePreFlightSummary(
   plan: DryRunItem[],
-  options: { zipSubfolders: boolean; zipIndividualExe: boolean },
+  options: { zipSubfolders: boolean; zipIndividualExe: boolean; archiveFormat?: ArchiveFormat },
 ): PreFlightSummary {
   let queuedFiles = 0;
   let queuedBytes = 0;
@@ -469,12 +522,13 @@ export function computePreFlightSummary(
       queuedFiles += 1;
       queuedBytes += bytes;
 
-      // Realistic compression savings estimates: ~42% for docs/text, ~18% for installers/exes
+      // Realistic compression savings estimates scaled by chosen archive format
+      const fmt = getArchiveFormatOption(options.archiveFormat);
       if (options.zipSubfolders) {
-        const ratio = item.type === 'executable' ? 0.18 : 0.42;
+        const ratio = item.type === 'executable' ? fmt.exeSavingsRatio : fmt.docSavingsRatio;
         estimatedZipSavingsBytes += Math.round(bytes * ratio);
       } else if (options.zipIndividualExe && item.type === 'executable') {
-        estimatedZipSavingsBytes += Math.round(bytes * 0.18);
+        estimatedZipSavingsBytes += Math.round(bytes * fmt.exeSavingsRatio);
       }
     }
   }
@@ -1246,6 +1300,7 @@ export const fileEngine = {
    */
   executeBatch(plan: DryRunItem[], options: ExecuteBatchOptions): BatchLog {
     const { zipSubfolders, zipIndividualExe, baseDir } = options;
+    const fmt = getArchiveFormatOption(options.archiveFormat);
     const batchId = `batch-${Date.now()}`;
     const timestamp = new Date().toISOString();
     const operations: BatchOperation[] = [];
@@ -1254,8 +1309,8 @@ export const fileEngine = {
       if (item.excluded || item.status === 'Skip' || item.status === 'Protected') continue;
 
       const shouldZipFile = zipIndividualExe && item.type === 'executable';
-      const outputFileName = shouldZipFile ? `${item.finalName}.zip` : item.finalName;
-      const destFolder = zipSubfolders ? `${item.destination}.zip` : item.destination;
+      const outputFileName = shouldZipFile ? `${item.finalName}${fmt.ext}` : item.finalName;
+      const destFolder = zipSubfolders ? `${item.destination}${fmt.ext}` : item.destination;
 
       operations.push({
         fileId: item.id,
@@ -1275,6 +1330,7 @@ export const fileEngine = {
       totalMoved: operations.length,
       zipSubfolders,
       zipIndividualExe,
+      archiveFormat: fmt.id,
       operations,
     };
   },
@@ -1431,6 +1487,9 @@ export const fileEngine = {
 
   loadSettings(): AppSettings {
     const stored = readLocalStorage<Partial<AppSettings>>(STORAGE_KEYS.settings, {});
+    const validFormat = ARCHIVE_FORMAT_OPTIONS.some((o) => o.id === stored.archiveFormat)
+      ? (stored.archiveFormat as ArchiveFormat)
+      : DEFAULT_APP_SETTINGS.archiveFormat;
     return {
       geminiApiKey: typeof stored.geminiApiKey === 'string' ? stored.geminiApiKey : '',
       geminiModel:
@@ -1441,6 +1500,7 @@ export const fileEngine = {
         typeof stored.enableGoogleSearch === 'boolean'
           ? stored.enableGoogleSearch
           : DEFAULT_APP_SETTINGS.enableGoogleSearch,
+      archiveFormat: validFormat,
     };
   },
 

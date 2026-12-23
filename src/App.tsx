@@ -20,6 +20,7 @@ import {
   Settings,
 } from 'lucide-react';
 import {
+  ARCHIVE_FORMAT_OPTIONS,
   COMMON_WINDOWS_FOLDERS,
   DEFAULT_RULES,
   computePreFlightSummary,
@@ -28,6 +29,7 @@ import {
   type AiClassificationMap,
   type AiMode,
   type AppSettings,
+  type ArchiveFormat,
   type BatchLog,
   type ConflictMode,
   type FileKind,
@@ -366,8 +368,13 @@ export default function App() {
   ]);
 
   const preFlightSummary = useMemo(
-    () => computePreFlightSummary(dryRunPlan, { zipSubfolders, zipIndividualExe }),
-    [dryRunPlan, zipSubfolders, zipIndividualExe],
+    () =>
+      computePreFlightSummary(dryRunPlan, {
+        zipSubfolders,
+        zipIndividualExe,
+        archiveFormat: appSettings.archiveFormat,
+      }),
+    [dryRunPlan, zipSubfolders, zipIndividualExe, appSettings.archiveFormat],
   );
 
   const activeMoveCount = preFlightSummary.queuedFiles;
@@ -444,6 +451,7 @@ export default function App() {
       zipSubfolders,
       zipIndividualExe,
       baseDir,
+      archiveFormat: appSettings.archiveFormat,
     });
 
     const movedIds = new Set(batchLog.operations.map((o) => o.fileId));
@@ -482,6 +490,7 @@ export default function App() {
         zipSubfolders,
         zipIndividualExe,
         baseDir,
+        archiveFormat: appSettings.archiveFormat,
       });
       commitBatchToTreeAndLogs(batchLog, [incoming]);
       showToast(
@@ -853,6 +862,26 @@ export default function App() {
                   <option value="Rename">Rename (_copy)</option>
                   <option value="Skip">Skip Existing</option>
                   <option value="Overwrite">Overwrite</option>
+                </select>
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-[11px] text-slate-400">Compression Format</span>
+                <select
+                  value={appSettings.archiveFormat}
+                  onChange={(e) =>
+                    setAppSettings((s) => ({
+                      ...s,
+                      archiveFormat: e.target.value as ArchiveFormat,
+                    }))
+                  }
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-indigo-500"
+                >
+                  {ARCHIVE_FORMAT_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
                 </select>
               </label>
 

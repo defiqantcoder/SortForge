@@ -17,11 +17,13 @@ import {
   Radio,
 } from 'lucide-react';
 import {
+  ARCHIVE_FORMAT_OPTIONS,
   DEFAULT_APP_SETTINGS,
   DEFAULT_OLLAMA_CONFIG,
   fileEngine,
   type AiMode,
   type AppSettings,
+  type ArchiveFormat,
   type ConflictMode,
   type OllamaConfig,
   type ServerConfigStatus,
@@ -445,17 +447,37 @@ export function SettingsModal({
               </label>
 
               <label className="block space-y-1">
-                <span className="text-[11px] text-slate-400">Watch Folder Behavior</span>
+                <span className="text-[11px] text-slate-400">Compression Format</span>
                 <select
-                  value={watchBehavior}
-                  onChange={(e) => onChangeWatchBehavior(e.target.value as WatchModeBehavior)}
+                  value={appSettings.archiveFormat}
+                  onChange={(e) =>
+                    onUpdateAppSettings({
+                      ...appSettings,
+                      archiveFormat: e.target.value as ArchiveFormat,
+                    })
+                  }
                   className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-indigo-500"
                 >
-                  <option value="queue">Queue for Approval</option>
-                  <option value="auto">Auto-sort Immediately</option>
+                  {ARCHIVE_FORMAT_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
                 </select>
               </label>
             </div>
+
+            <label className="block space-y-1">
+              <span className="text-[11px] text-slate-400">Watch Folder Behavior</span>
+              <select
+                value={watchBehavior}
+                onChange={(e) => onChangeWatchBehavior(e.target.value as WatchModeBehavior)}
+                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-indigo-500"
+              >
+                <option value="queue">Queue for Approval</option>
+                <option value="auto">Auto-sort Immediately</option>
+              </select>
+            </label>
 
             <div className="space-y-2 pt-1">
               <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer">

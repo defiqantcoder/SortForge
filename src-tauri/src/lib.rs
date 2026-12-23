@@ -102,12 +102,44 @@ pub struct DryRunItem {
     pub excluded: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ArchiveFormat {
+    #[default]
+    #[serde(rename = "zip")]
+    Zip,
+    #[serde(rename = "zip-store")]
+    ZipStore,
+    #[serde(rename = "7z")]
+    SevenZ,
+    #[serde(rename = "tar.gz")]
+    TarGz,
+}
+
+impl ArchiveFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            ArchiveFormat::Zip | ArchiveFormat::ZipStore => ".zip",
+            ArchiveFormat::SevenZ => ".7z",
+            ArchiveFormat::TarGz => ".tar.gz",
+        }
+    }
+
+    fn zip_method(self) -> CompressionMethod {
+        match self {
+            ArchiveFormat::ZipStore => CompressionMethod::Stored,
+            _ => CompressionMethod::Deflated,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecuteBatchOptions {
     pub zip_subfolders: bool,
     pub zip_individual_exe: bool,
     pub base_dir: String,
+    #[serde(default)]
+    pub archive_format: ArchiveFormat,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -132,6 +164,8 @@ pub struct BatchLog {
     pub total_moved: usize,
     pub zip_subfolders: bool,
     pub zip_individual_exe: bool,
+    #[serde(default)]
+    pub archive_format: ArchiveFormat,
     pub operations: Vec<BatchOperation>,
 }
 
@@ -568,40 +602,339 @@ fn move_file_safely(src: &Path, dst: &Path) -> Result<(), String> {
     }
 }
 
-fn zip_single_file(src_path: &Path, archive_path: &Path, entry_name: &str) -> Result<(), String> {
-    if let Some(parent) = archive_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| {
-            format!(
-                "Failed to create zip parent dir {}: {}",
-                parent.display(),
-                e
-            )
-        })?;
+fn ensure_parent_dir(path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create dir {}: {}", parent.display(), e))?;
     }
-
-    let archive_file = File::create(archive_path)
-        .map_err(|e| format!("Failed to create zip {}: {}", archive_path.display(), e))?;
-    let mut zip = ZipWriter::new(archive_file);
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-
-    zip.start_file(entry_name, options)
-        .map_err(|e| format!("Failed to start zip entry {}: {}", entry_name, e))?;
-
-    let mut src_file = File::open(src_path)
-        .map_err(|e| format!("Failed to open source {}: {}", src_path.display(), e))?;
-    io::copy(&mut src_file, &mut zip)
-        .map_err(|e| format!("Failed to write {} to zip: {}", src_path.display(), e))?;
-
-    zip.finish()
-        .map_err(|e| format!("Failed to finalize zip {}: {}", archive_path.display(), e))?;
     Ok(())
 }
 
-fn zip_file_to_bytes(src_path: &Path, inner_entry_name: &str) -> Result<Vec<u8>, String> {
+fn archive_file_to_bytes(
+    src_path: &Path,
+    inner_entry_name: &str,
+    format: ArchiveFormat,
+) -> Result<Vec<u8>, String> {
+    match format {
+        ArchiveFormat::Zip | ArchiveFormat::ZipStore => {
+            zip_file_to_bytes_with_method(src_path, inner_entry_name, format.zip_method())
+        }
+        ArchiveFormat::SevenZ => {
+            let mut cursor = io::Cursor::new(Vec::new());
+            {
+                let mut writer = sevenz_rust2::ArchiveWriter::new(&mut cursor)
+                    .map_err(|e| format!("Failed to initialize 7z writer: {}", e))?;
+                let src_file = File::open(src_path)
+                    .map_err(|e| format!("Failed to open source {}: {}", src_path.display(), e))?;
+                let entry = sevenz_rust2::ArchiveEntry::new_file(inner_entry_name);
+                writer
+                    .push_archive_entry(entry, Some(src_file))
+                    .map_err(|e| format!("Failed to add {} to 7z: {}", inner_entry_name, e))?;
+                writer
+                    .finish()
+                    .map_err(|e| format!("Failed to finalize 7z bytes: {}", e))?;
+            }
+            Ok(cursor.into_inner())
+        }
+        ArchiveFormat::TarGz => {
+            let mut buf = Vec::new();
+            {
+                let gz = flate2::write::GzEncoder::new(&mut buf, flate2::Compression::default());
+                let mut tar_builder = tar::Builder::new(gz);
+                let mut src_file = File::open(src_path)
+                    .map_err(|e| format!("Failed to open source {}: {}", src_path.display(), e))?;
+                tar_builder
+                    .append_file(inner_entry_name, &mut src_file)
+                    .map_err(|e| format!("Failed to add {} to tar.gz: {}", inner_entry_name, e))?;
+                let gz = tar_builder
+                    .into_inner()
+                    .map_err(|e| format!("Failed to finish tar stream: {}", e))?;
+                gz.finish()
+                    .map_err(|e| format!("Failed to finish gzip stream: {}", e))?;
+            }
+            Ok(buf)
+        }
+    }
+}
+
+fn archive_single_file(
+    src_path: &Path,
+    archive_path: &Path,
+    entry_name: &str,
+    format: ArchiveFormat,
+) -> Result<(), String> {
+    archive_entries_to_file(
+        &[(src_path.to_path_buf(), entry_name.to_string(), false)],
+        archive_path,
+        format,
+    )
+}
+
+/// Writes one or more `(src_path, entry_name, nest_as_archive)` entries into `archive_path`.
+fn archive_entries_to_file(
+    entries: &[(PathBuf, String, bool)],
+    archive_path: &Path,
+    format: ArchiveFormat,
+) -> Result<(), String> {
+    ensure_parent_dir(archive_path)?;
+    match format {
+        ArchiveFormat::Zip | ArchiveFormat::ZipStore => {
+            let archive_file = File::create(archive_path)
+                .map_err(|e| format!("Failed to create zip {}: {}", archive_path.display(), e))?;
+            let mut zip = ZipWriter::new(archive_file);
+            let zip_opts = SimpleFileOptions::default().compression_method(format.zip_method());
+            for (src_path, entry_name, nest) in entries {
+                zip.start_file(entry_name, zip_opts)
+                    .map_err(|e| format!("Failed to add {} to archive: {}", entry_name, e))?;
+                if *nest {
+                    let inner_name = strip_ext(entry_name, format.extension());
+                    let nested = archive_file_to_bytes(src_path, inner_name, format)?;
+                    zip.write_all(&nested)
+                        .map_err(|e| format!("Failed to write nested archive entry: {}", e))?;
+                } else {
+                    let mut src_file = File::open(src_path)
+                        .map_err(|e| format!("Failed to open {}: {}", src_path.display(), e))?;
+                    io::copy(&mut src_file, &mut zip)
+                        .map_err(|e| format!("Failed to compress {}: {}", src_path.display(), e))?;
+                }
+            }
+            zip.finish()
+                .map_err(|e| format!("Failed to finalize zip {}: {}", archive_path.display(), e))?;
+            Ok(())
+        }
+        ArchiveFormat::SevenZ => {
+            let mut writer = sevenz_rust2::ArchiveWriter::create(archive_path)
+                .map_err(|e| format!("Failed to create 7z {}: {}", archive_path.display(), e))?;
+            for (src_path, entry_name, nest) in entries {
+                let entry = sevenz_rust2::ArchiveEntry::new_file(entry_name);
+                if *nest {
+                    let inner_name = strip_ext(entry_name, format.extension());
+                    let nested = archive_file_to_bytes(src_path, inner_name, format)?;
+                    writer
+                        .push_archive_entry(entry, Some(io::Cursor::new(nested)))
+                        .map_err(|e| format!("Failed to add {} to 7z: {}", entry_name, e))?;
+                } else {
+                    let src_file = File::open(src_path)
+                        .map_err(|e| format!("Failed to open {}: {}", src_path.display(), e))?;
+                    writer
+                        .push_archive_entry(entry, Some(src_file))
+                        .map_err(|e| format!("Failed to add {} to 7z: {}", entry_name, e))?;
+                }
+            }
+            writer
+                .finish()
+                .map_err(|e| format!("Failed to finalize 7z {}: {}", archive_path.display(), e))?;
+            Ok(())
+        }
+        ArchiveFormat::TarGz => {
+            let archive_file = File::create(archive_path).map_err(|e| {
+                format!("Failed to create tar.gz {}: {}", archive_path.display(), e)
+            })?;
+            let gz = flate2::write::GzEncoder::new(archive_file, flate2::Compression::default());
+            let mut tar_builder = tar::Builder::new(gz);
+            for (src_path, entry_name, nest) in entries {
+                if *nest {
+                    let inner_name = strip_ext(entry_name, format.extension());
+                    let nested = archive_file_to_bytes(src_path, inner_name, format)?;
+                    let mut header = tar::Header::new_gnu();
+                    header.set_size(nested.len() as u64);
+                    header.set_mode(0o644);
+                    header.set_cksum();
+                    tar_builder
+                        .append_data(&mut header, entry_name, io::Cursor::new(nested))
+                        .map_err(|e| format!("Failed to add {} to tar.gz: {}", entry_name, e))?;
+                } else {
+                    let mut src_file = File::open(src_path)
+                        .map_err(|e| format!("Failed to open {}: {}", src_path.display(), e))?;
+                    tar_builder
+                        .append_file(entry_name, &mut src_file)
+                        .map_err(|e| format!("Failed to add {} to tar.gz: {}", entry_name, e))?;
+                }
+            }
+            let gz = tar_builder
+                .into_inner()
+                .map_err(|e| format!("Failed to finish tar stream: {}", e))?;
+            gz.finish()
+                .map_err(|e| format!("Failed to finish gzip stream: {}", e))?;
+            Ok(())
+        }
+    }
+}
+
+fn strip_ext<'a>(name: &'a str, ext: &str) -> &'a str {
+    name.strip_suffix(ext).unwrap_or(name)
+}
+
+fn extract_archive_entry(
+    archive_path: &Path,
+    entry_name: &str,
+    target_path: &Path,
+    format: ArchiveFormat,
+) -> Result<(), String> {
+    match format {
+        ArchiveFormat::Zip | ArchiveFormat::ZipStore => {
+            extract_zip_entry(archive_path, entry_name, target_path)
+        }
+        ArchiveFormat::SevenZ => {
+            let mut reader =
+                sevenz_rust2::ArchiveReader::open(archive_path, sevenz_rust2::Password::empty())
+                    .map_err(|e| format!("Failed to open 7z {}: {}", archive_path.display(), e))?;
+            let bytes = reader
+                .read_file(entry_name)
+                .map_err(|e| format!("Failed to read {} from 7z: {}", entry_name, e))?;
+            ensure_parent_dir(target_path)?;
+            fs::write(target_path, bytes)
+                .map_err(|e| format!("Failed to write restored file: {}", e))
+        }
+        ArchiveFormat::TarGz => {
+            let file = File::open(archive_path)
+                .map_err(|e| format!("Failed to open tar.gz {}: {}", archive_path.display(), e))?;
+            let gz = flate2::read::GzDecoder::new(file);
+            let mut archive = tar::Archive::new(gz);
+            let entries = archive
+                .entries()
+                .map_err(|e| format!("Failed to read tar.gz entries: {}", e))?;
+            for entry_res in entries {
+                let mut entry =
+                    entry_res.map_err(|e| format!("Failed to read tar.gz entry: {}", e))?;
+                let path = entry
+                    .path()
+                    .map_err(|e| format!("Invalid tar.gz entry path: {}", e))?;
+                if path.to_string_lossy() == entry_name {
+                    ensure_parent_dir(target_path)?;
+                    entry.unpack(target_path).map_err(|e| {
+                        format!("Failed to extract {} from tar.gz: {}", entry_name, e)
+                    })?;
+                    return Ok(());
+                }
+            }
+            Err(format!(
+                "Entry {} not found in tar.gz {}",
+                entry_name,
+                archive_path.display()
+            ))
+        }
+    }
+}
+
+fn read_archive_entry_bytes(
+    archive_path: &Path,
+    entry_name: &str,
+    format: ArchiveFormat,
+) -> Result<Vec<u8>, String> {
+    match format {
+        ArchiveFormat::Zip | ArchiveFormat::ZipStore => {
+            let file = File::open(archive_path)
+                .map_err(|e| format!("Failed to open zip {}: {}", archive_path.display(), e))?;
+            let mut archive = ZipArchive::new(file)
+                .map_err(|e| format!("Failed to read zip {}: {}", archive_path.display(), e))?;
+            let mut entry = archive
+                .by_name(entry_name)
+                .map_err(|e| format!("Failed to locate {} in zip: {}", entry_name, e))?;
+            let mut bytes = Vec::new();
+            entry
+                .read_to_end(&mut bytes)
+                .map_err(|e| format!("Failed to read {} from zip: {}", entry_name, e))?;
+            Ok(bytes)
+        }
+        ArchiveFormat::SevenZ => {
+            let mut reader =
+                sevenz_rust2::ArchiveReader::open(archive_path, sevenz_rust2::Password::empty())
+                    .map_err(|e| format!("Failed to open 7z {}: {}", archive_path.display(), e))?;
+            reader
+                .read_file(entry_name)
+                .map_err(|e| format!("Failed to read {} from 7z: {}", entry_name, e))
+        }
+        ArchiveFormat::TarGz => {
+            let file = File::open(archive_path)
+                .map_err(|e| format!("Failed to open tar.gz {}: {}", archive_path.display(), e))?;
+            let gz = flate2::read::GzDecoder::new(file);
+            let mut archive = tar::Archive::new(gz);
+            let entries = archive
+                .entries()
+                .map_err(|e| format!("Failed to read tar.gz entries: {}", e))?;
+            for entry_res in entries {
+                let mut entry =
+                    entry_res.map_err(|e| format!("Failed to read tar.gz entry: {}", e))?;
+                let path = entry
+                    .path()
+                    .map_err(|e| format!("Invalid tar.gz entry path: {}", e))?;
+                if path.to_string_lossy() == entry_name {
+                    let mut bytes = Vec::new();
+                    entry
+                        .read_to_end(&mut bytes)
+                        .map_err(|e| format!("Failed to read {} from tar.gz: {}", entry_name, e))?;
+                    return Ok(bytes);
+                }
+            }
+            Err(format!(
+                "Entry {} not found in tar.gz {}",
+                entry_name,
+                archive_path.display()
+            ))
+        }
+    }
+}
+
+fn extract_nested_archive_entry(
+    outer_archive_path: &Path,
+    outer_entry_name: &str,
+    target_path: &Path,
+    format: ArchiveFormat,
+) -> Result<(), String> {
+    if matches!(format, ArchiveFormat::Zip | ArchiveFormat::ZipStore) {
+        return extract_nested_zip_entry(outer_archive_path, outer_entry_name, target_path);
+    }
+    let nested_bytes = read_archive_entry_bytes(outer_archive_path, outer_entry_name, format)?;
+    match format {
+        ArchiveFormat::SevenZ => {
+            let mut inner = sevenz_rust2::ArchiveReader::new(
+                io::Cursor::new(nested_bytes),
+                sevenz_rust2::Password::empty(),
+            )
+            .map_err(|e| format!("Failed to parse nested 7z {}: {}", outer_entry_name, e))?;
+            let inner_name = inner
+                .archive()
+                .files
+                .iter()
+                .find(|f| !f.is_directory())
+                .map(|f| f.name().to_string())
+                .ok_or_else(|| format!("Nested 7z {} is empty", outer_entry_name))?;
+            let restored = inner
+                .read_file(&inner_name)
+                .map_err(|e| format!("Failed to extract nested 7z {}: {}", outer_entry_name, e))?;
+            ensure_parent_dir(target_path)?;
+            fs::write(target_path, restored)
+                .map_err(|e| format!("Failed to write restored file: {}", e))
+        }
+        ArchiveFormat::TarGz => {
+            let gz = flate2::read::GzDecoder::new(io::Cursor::new(nested_bytes));
+            let mut inner = tar::Archive::new(gz);
+            let mut first = inner
+                .entries()
+                .map_err(|e| format!("Failed to read nested tar.gz {}: {}", outer_entry_name, e))?
+                .next()
+                .ok_or_else(|| format!("Nested tar.gz {} is empty", outer_entry_name))?
+                .map_err(|e| format!("Failed to read nested tar.gz entry: {}", e))?;
+            ensure_parent_dir(target_path)?;
+            first
+                .unpack(target_path)
+                .map_err(|e| format!("Failed to extract nested tar.gz: {}", e))?;
+            Ok(())
+        }
+        ArchiveFormat::Zip | ArchiveFormat::ZipStore => unreachable!(),
+    }
+}
+
+fn zip_file_to_bytes_with_method(
+    src_path: &Path,
+    inner_entry_name: &str,
+    method: CompressionMethod,
+) -> Result<Vec<u8>, String> {
     let mut cursor = io::Cursor::new(Vec::new());
     {
         let mut zip = ZipWriter::new(&mut cursor);
-        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let options = SimpleFileOptions::default().compression_method(method);
         zip.start_file(inner_entry_name, options).map_err(|e| {
             format!(
                 "Failed to start inner zip entry {}: {}",
@@ -616,6 +949,14 @@ fn zip_file_to_bytes(src_path: &Path, inner_entry_name: &str) -> Result<Vec<u8>,
             .map_err(|e| format!("Failed to finalize inner zip: {}", e))?;
     }
     Ok(cursor.into_inner())
+}
+
+fn zip_single_file(src_path: &Path, archive_path: &Path, entry_name: &str) -> Result<(), String> {
+    archive_single_file(src_path, archive_path, entry_name, ArchiveFormat::Zip)
+}
+
+fn zip_file_to_bytes(src_path: &Path, inner_entry_name: &str) -> Result<Vec<u8>, String> {
+    zip_file_to_bytes_with_method(src_path, inner_entry_name, CompressionMethod::Deflated)
 }
 
 fn extract_zip_entry(
@@ -922,6 +1263,9 @@ pub mod commands {
         let timestamp = now.to_rfc3339();
         let mut operations: Vec<BatchOperation> = Vec::new();
 
+        let format = options.archive_format;
+        let archive_ext = format.extension();
+
         if options.zip_subfolders {
             let mut grouped: BTreeMap<String, Vec<DryRunItem>> = BTreeMap::new();
             for item in plan {
@@ -938,26 +1282,11 @@ pub mod commands {
             }
 
             for (destination, items) in grouped {
-                let dest_folder_name = format!("{}.zip", destination);
+                let dest_folder_name = format!("{}{}", destination, archive_ext);
                 let archive_path = safe_join_relative(&base_dir, &dest_folder_name)?;
-                if let Some(parent) = archive_path.parent() {
-                    fs::create_dir_all(parent).map_err(|e| {
-                        format!("Failed to create parent dir {}: {}", parent.display(), e)
-                    })?;
-                }
-
-                let archive_file = File::create(&archive_path).map_err(|e| {
-                    format!(
-                        "Failed to create subfolder zip {}: {}",
-                        archive_path.display(),
-                        e
-                    )
-                })?;
-                let mut zip = ZipWriter::new(archive_file);
-                let zip_opts =
-                    SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
                 let mut staged_sources: Vec<PathBuf> = Vec::new();
+                let mut staged_entries: Vec<(PathBuf, String, bool)> = Vec::new();
                 let mut staged_ops: Vec<BatchOperation> = Vec::new();
                 let mut used_entries: HashSet<String> = HashSet::new();
 
@@ -972,27 +1301,13 @@ pub mod commands {
                     let entry_name = unique_entry_name(
                         &mut used_entries,
                         &if should_zip_exe {
-                            format!("{}.zip", item.final_name)
+                            format!("{}{}", item.final_name, archive_ext)
                         } else {
                             item.final_name.clone()
                         },
                     );
 
-                    zip.start_file(&entry_name, zip_opts)
-                        .map_err(|e| format!("Failed to add {} to archive: {}", entry_name, e))?;
-
-                    if should_zip_exe {
-                        let nested = zip_file_to_bytes(&src_path, &item.final_name)?;
-                        zip.write_all(&nested)
-                            .map_err(|e| format!("Failed to write nested exe zip: {}", e))?;
-                    } else {
-                        let mut src_file = File::open(&src_path)
-                            .map_err(|e| format!("Failed to open {}: {}", src_path.display(), e))?;
-                        io::copy(&mut src_file, &mut zip).map_err(|e| {
-                            format!("Failed to compress {}: {}", src_path.display(), e)
-                        })?;
-                    }
-
+                    staged_entries.push((src_path.clone(), entry_name.clone(), should_zip_exe));
                     staged_sources.push(src_path.clone());
                     staged_ops.push(BatchOperation {
                         file_id: item.id,
@@ -1010,13 +1325,7 @@ pub mod commands {
                     });
                 }
 
-                zip.finish().map_err(|e| {
-                    format!(
-                        "Failed to finalize subfolder archive {}: {}",
-                        archive_path.display(),
-                        e
-                    )
-                })?;
+                archive_entries_to_file(&staged_entries, &archive_path, format)?;
 
                 for src in staged_sources {
                     fs::remove_file(&src)
@@ -1049,7 +1358,7 @@ pub mod commands {
 
                 let should_zip_exe = options.zip_individual_exe && item.file_type == "executable";
                 let output_file_name = if should_zip_exe {
-                    format!("{}.zip", item.final_name)
+                    format!("{}{}", item.final_name, archive_ext)
                 } else {
                     item.final_name.clone()
                 };
@@ -1064,7 +1373,7 @@ pub mod commands {
                 };
 
                 if should_zip_exe {
-                    zip_single_file(&src_path, &target_path, &item.final_name)?;
+                    archive_single_file(&src_path, &target_path, &item.final_name, format)?;
                     fs::remove_file(&src_path).map_err(|e| {
                         format!(
                             "Failed to remove original executable {}: {}",
@@ -1095,6 +1404,7 @@ pub mod commands {
             total_moved: operations.len(),
             zip_subfolders: options.zip_subfolders,
             zip_individual_exe: options.zip_individual_exe,
+            archive_format: format,
             operations,
         };
 
@@ -1143,18 +1453,34 @@ pub mod commands {
                 })?;
                 let archive_path = PathBuf::from(&dest_path_str[..split_idx]);
                 let entry_name = &dest_path_str[split_idx + 1..];
+                let nested_suffix = format!(".exe{}", batch.archive_format.extension());
 
-                if batch.zip_individual_exe && entry_name.to_lowercase().ends_with(".exe.zip") {
-                    extract_nested_zip_entry(&archive_path, entry_name, &src_path)?;
+                if batch.zip_individual_exe && entry_name.to_lowercase().ends_with(&nested_suffix) {
+                    extract_nested_archive_entry(
+                        &archive_path,
+                        entry_name,
+                        &src_path,
+                        batch.archive_format,
+                    )?;
                 } else {
-                    extract_zip_entry(&archive_path, entry_name, &src_path)?;
+                    extract_archive_entry(
+                        &archive_path,
+                        entry_name,
+                        &src_path,
+                        batch.archive_format,
+                    )?;
                 }
 
                 archives_to_remove.insert(archive_path);
                 reverted_count += 1;
             } else if op.zipped {
                 let archive_path = PathBuf::from(&op.destination_path);
-                extract_zip_entry(&archive_path, &op.original_name, &src_path)?;
+                extract_archive_entry(
+                    &archive_path,
+                    &op.original_name,
+                    &src_path,
+                    batch.archive_format,
+                )?;
                 if archive_path.exists() {
                     let _ = fs::remove_file(&archive_path);
                 }
