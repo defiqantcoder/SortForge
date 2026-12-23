@@ -238,7 +238,6 @@ export const STORAGE_KEYS = {
   moveLogs: 'sortforge_move_logs_v1',
   sortedTree: 'sortforge_sorted_tree_v1',
   recentFolders: 'sortforge_recent_folders_v1',
-  ollamaConfig: 'sortforge_ollama_config_v1',
   settings: 'sortforge_settings_v1',
 } as const;
 
@@ -1624,17 +1623,8 @@ export const fileEngine = {
     }
   },
 
-  loadOllamaConfig(): OllamaConfig {
-    return readLocalStorage<OllamaConfig>(STORAGE_KEYS.ollamaConfig, DEFAULT_OLLAMA_CONFIG);
-  },
-
-  saveOllamaConfig(config: OllamaConfig): void {
-    writeLocalStorage(STORAGE_KEYS.ollamaConfig, config);
-  },
-
   loadSettings(): AppSettings {
     const stored = readLocalStorage<Partial<AppSettings>>(STORAGE_KEYS.settings, {});
-    const legacyOllama = readLocalStorage<Partial<OllamaConfig>>(STORAGE_KEYS.ollamaConfig, {});
     const validFormat = ARCHIVE_FORMAT_OPTIONS.some((o) => o.id === stored.archiveFormat)
       ? (stored.archiveFormat as ArchiveFormat)
       : DEFAULT_APP_SETTINGS.archiveFormat;
@@ -1646,15 +1636,11 @@ export const fileEngine = {
     const ollamaEndpoint =
       typeof stored.ollama?.endpoint === 'string' && stored.ollama.endpoint.trim()
         ? stored.ollama.endpoint.trim()
-        : typeof legacyOllama.endpoint === 'string' && legacyOllama.endpoint.trim()
-          ? legacyOllama.endpoint.trim()
-          : DEFAULT_OLLAMA_CONFIG.endpoint;
+        : DEFAULT_OLLAMA_CONFIG.endpoint;
     const ollamaModel =
       typeof stored.ollama?.model === 'string' && stored.ollama.model.trim()
         ? stored.ollama.model.trim()
-        : typeof legacyOllama.model === 'string' && legacyOllama.model.trim()
-          ? legacyOllama.model.trim()
-          : DEFAULT_OLLAMA_CONFIG.model;
+        : DEFAULT_OLLAMA_CONFIG.model;
     const watchBehavior: WatchModeBehavior =
       stored.watchBehavior === 'auto' || stored.watchBehavior === 'queue'
         ? stored.watchBehavior

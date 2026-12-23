@@ -1525,7 +1525,7 @@ pub mod commands {
             }
         };
 
-        let mut archives_to_remove: HashSet<PathBuf> = HashSet::new();
+        let mut archives_to_remove: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
         let mut reverted_count = 0usize;
 
         for op in batch.operations.iter().rev() {
@@ -1533,12 +1533,21 @@ pub mod commands {
             let base_stop = src_path.parent().unwrap_or_else(|| Path::new(""));
 
             if batch.zip_subfolders {
-                let dest_path_str = op.destination_path.replace('/', "\\");
-                let split_idx = dest_path_str.rfind('\\').ok_or_else(|| {
-                    format!("Invalid zipped destination path: {}", op.destination_path)
-                })?;
-                let archive_path = PathBuf::from(&dest_path_str[..split_idx]);
-                let entry_name = &dest_path_str[split_idx + 1..];
+                let dest_path = Path::new(&op.destination_path);
+                let archive_path = dest_path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .ok_or_else(|| {
+                        format!("Invalid zipped destination path: {}", op.destination_path)
+                    })?
+                    .to_path_buf();
+                let entry_name =
+                    dest_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .ok_or_else(|| {
+                            format!("Invalid zipped destination path: {}", op.destination_path)
+                        })?;
                 let nested_suffix = format!(".exe{}", batch.archive_format.extension());
 
                 if batch.zip_individual_exe && entry_name.to_lowercase().ends_with(&nested_suffix) {
@@ -1557,7 +1566,9 @@ pub mod commands {
                     )?;
                 }
 
-                archives_to_remove.insert(archive_path);
+                archives_to_remove
+                    .entry(archive_path)
+                    .or_insert_with(|| base_stop.to_path_buf());
                 reverted_count += 1;
             } else if op.zipped {
                 let archive_path = PathBuf::from(&op.destination_path);
@@ -1582,16 +1593,11 @@ pub mod commands {
             }
         }
 
-        for archive_path in archives_to_remove {
+        for (archive_path, base_stop) in archives_to_remove {
             if archive_path.exists() {
                 let _ = fs::remove_file(&archive_path);
             }
-            if let Some(first_op) = batch.operations.first() {
-                let base_stop = Path::new(&first_op.source_path)
-                    .parent()
-                    .unwrap_or_else(|| Path::new(""));
-                cleanup_empty_parents(&archive_path, base_stop);
-            }
+            cleanup_empty_parents(&archive_path, &base_stop);
         }
 
         if let Some(log_path) = resolved_log_path {
