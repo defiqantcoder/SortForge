@@ -28,7 +28,7 @@ chrono = { version = "0.4", features = ["serde"] }
 sha2 = "0.10"
 pdf-extract = "0.12"
 quick-xml = "0.43"
-notify = "6"
+notify = "9"
 dirs = "5"
 
 [dev-dependencies]
