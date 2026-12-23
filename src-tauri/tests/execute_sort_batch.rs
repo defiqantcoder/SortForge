@@ -392,3 +392,69 @@ fn successive_batches_are_prepended_to_the_log_with_unique_ids() {
     let ids: Vec<_> = logs.iter().map(|l| l.batch_id.clone()).collect();
     assert_eq!(ids, [second.batch_id, first.batch_id]);
 }
+
+#[test]
+fn executes_and_undoes_7z_and_tar_gz_and_zip_store_batches() {
+    use sortforge_lib::{undo_batch, ArchiveFormat};
+
+    for (fmt, ext) in [
+        (ArchiveFormat::ZipStore, ".zip"),
+        (ArchiveFormat::SevenZ, ".7z"),
+        (ArchiveFormat::TarGz, ".tar.gz"),
+    ] {
+        let dir = tempdir().unwrap();
+        let base = dir.path();
+        let payload = b"MZ compressible executable data ".repeat(200);
+        write(base, "tool.exe", &payload);
+        write(base, "notes.txt", b"hello archive");
+
+        // Subfolder archive with nested exe archive
+        let mut opts = options(base, true, true);
+        opts.archive_format = fmt;
+        let log = execute_sort_batch(
+            vec![
+                item(base, "tool.exe", "Executables", "Move"),
+                item(base, "notes.txt", "Documents", "Move"),
+            ],
+            opts,
+        )
+        .unwrap();
+
+        assert_eq!(log.archive_format, fmt);
+        assert!(
+            base.join(format!("Executables{ext}")).exists(),
+            "{ext} missing"
+        );
+        assert!(
+            base.join(format!("Documents{ext}")).exists(),
+            "{ext} missing"
+        );
+        assert!(!base.join("tool.exe").exists());
+        assert!(!base.join("notes.txt").exists());
+
+        let undone = undo_batch(Some(log), None).unwrap();
+        assert_eq!(undone.reverted_count, 2);
+        assert_eq!(fs::read(base.join("tool.exe")).unwrap(), payload);
+        assert_eq!(fs::read(base.join("notes.txt")).unwrap(), b"hello archive");
+        assert!(!base.join(format!("Executables{ext}")).exists());
+        assert!(!base.join(format!("Documents{ext}")).exists());
+
+        // Individual exe archive without subfolder archive
+        let mut ind_opts = options(base, false, true);
+        ind_opts.archive_format = fmt;
+        let ind_log = execute_sort_batch(
+            vec![item(base, "tool.exe", "Executables", "Move")],
+            ind_opts,
+        )
+        .unwrap();
+        assert!(base
+            .join("Executables")
+            .join(format!("tool.exe{ext}"))
+            .exists());
+        assert!(!base.join("tool.exe").exists());
+
+        let ind_undone = undo_batch(Some(ind_log), None).unwrap();
+        assert_eq!(ind_undone.reverted_count, 1);
+        assert_eq!(fs::read(base.join("tool.exe")).unwrap(), payload);
+    }
+}

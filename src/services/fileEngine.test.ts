@@ -153,3 +153,70 @@ test('executeBatch skips protected files and generates accurate zip operations',
   );
   assert.ok(parseSizeToBytes('18.2 MB') > 18_000_000);
 });
+
+test('classifyFile supports exact extension rules without substring false positives', () => {
+  const spreadsheet = fileEngine.classifyFile(
+    {
+      id: 't-1',
+      name: 'budget_overview.xlsx',
+      ext: '.xlsx',
+      size: '12 KB',
+      currentPath: 'C:\\Users\\Alex\\Downloads',
+      type: 'document',
+      snippet: null,
+      peMetadata: null,
+    },
+    DEFAULT_RULES,
+    'off',
+  );
+  // .xlsx matches Spreadsheets? Finance only checks substring 'budget', so check pure ext file:
+  const pureSheet = fileEngine.classifyFile(
+    {
+      id: 't-2',
+      name: 'data_export.xlsx',
+      ext: '.xlsx',
+      size: '12 KB',
+      currentPath: 'C:\\Users\\Alex\\Downloads',
+      type: 'document',
+      snippet: null,
+      peMetadata: null,
+    },
+    DEFAULT_RULES,
+    'off',
+  );
+  assert.equal(pureSheet.destination, 'Documents/Spreadsheets');
+  assert.equal(pureSheet.confidence, 'High');
+  assert.ok(spreadsheet.destination.startsWith('Documents/'));
+
+  const jsonFile = fileEngine.classifyFile(
+    {
+      id: 't-3',
+      name: 'settings.json',
+      ext: '.json',
+      size: '2 KB',
+      currentPath: 'C:\\Users\\Alex\\Downloads',
+      type: 'document',
+      snippet: null,
+      peMetadata: null,
+    },
+    DEFAULT_RULES,
+    'off',
+  );
+  assert.equal(jsonFile.destination, 'Documents/Code');
+
+  const video = fileEngine.classifyFile(
+    {
+      id: 't-4',
+      name: 'demo.mp4',
+      ext: '.mp4',
+      size: '40 MB',
+      currentPath: 'C:\\Users\\Alex\\Downloads',
+      type: 'document',
+      snippet: null,
+      peMetadata: null,
+    },
+    DEFAULT_RULES,
+    'off',
+  );
+  assert.equal(video.destination, 'Documents/Videos');
+});
