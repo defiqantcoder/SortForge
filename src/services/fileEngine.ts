@@ -1013,8 +1013,12 @@ export const fileEngine = {
       .filter((r) => r.enabled && r.kind === 'executable')
       .map((r) => `${r.category} (${r.keywords.join(', ')})`);
 
-    const systemPrompt =
-      'You are SortForge, a Windows file classifier. Respond ONLY with valid JSON: {"classifications":[{"fileId":"...","destination":"Documents/<Category> or Executables/<Category>","reason":"short reason","confidence":"High|Medium|Low"}]}.';
+    const systemPrompt = [
+      'You are SortForge, an offline Windows file classifier. Return JSON only: {"classifications":[{"fileId":"...","destination":"Documents/<Category>|Executables/<Category>","reason":"4-8 words citing signal","confidence":"High|Medium|Low"}]}.',
+      '- Reuse enabled categories first; invent a 1-word category only if none fit.',
+      '- Match document -> "Documents/..." and executable -> "Executables/...".',
+      '- Confidence: High (snippet/PE confirmed), Medium (filename/ext), Low (ambiguous). Include every fileId.',
+    ].join('\n');
 
     const userPrompt = JSON.stringify({
       enabledCategories: { Documents: docCategories, Executables: exeCategories },
