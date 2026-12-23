@@ -201,6 +201,8 @@ export interface AppSettings {
   geminiModel: string;
   enableGoogleSearch: boolean;
   archiveFormat: ArchiveFormat;
+  ollama: OllamaConfig;
+  watchBehavior: WatchModeBehavior;
 }
 
 export interface GeminiClassifyOptions {
@@ -248,11 +250,18 @@ export const ALLOWED_GEMINI_MODELS = [
   'gemini-2.0-flash-lite',
 ] as const;
 
+export const DEFAULT_OLLAMA_CONFIG: OllamaConfig = {
+  endpoint: 'http://localhost:11434',
+  model: 'llama3.2',
+};
+
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   geminiApiKey: '',
   geminiModel: 'gemini-2.5-flash',
   enableGoogleSearch: true,
   archiveFormat: 'zip',
+  ollama: { ...DEFAULT_OLLAMA_CONFIG },
+  watchBehavior: 'queue',
 };
 
 export const COMMON_WINDOWS_FOLDERS = [
@@ -260,11 +269,6 @@ export const COMMON_WINDOWS_FOLDERS = [
   { label: 'Desktop', path: 'C:\\Users\\Alex\\Desktop' },
   { label: 'Documents', path: 'C:\\Users\\Alex\\Documents' },
 ] as const;
-
-export const DEFAULT_OLLAMA_CONFIG: OllamaConfig = {
-  endpoint: 'http://localhost:11434',
-  model: 'llama3.2',
-};
 
 export const DEFAULT_RULES: SortingRule[] = [
   // Document Rules
@@ -1630,6 +1634,7 @@ export const fileEngine = {
 
   loadSettings(): AppSettings {
     const stored = readLocalStorage<Partial<AppSettings>>(STORAGE_KEYS.settings, {});
+    const legacyOllama = readLocalStorage<Partial<OllamaConfig>>(STORAGE_KEYS.ollamaConfig, {});
     const validFormat = ARCHIVE_FORMAT_OPTIONS.some((o) => o.id === stored.archiveFormat)
       ? (stored.archiveFormat as ArchiveFormat)
       : DEFAULT_APP_SETTINGS.archiveFormat;
@@ -1638,6 +1643,23 @@ export const fileEngine = {
     const validModel = (ALLOWED_GEMINI_MODELS as readonly string[]).includes(storedModel)
       ? storedModel
       : DEFAULT_APP_SETTINGS.geminiModel;
+    const ollamaEndpoint =
+      typeof stored.ollama?.endpoint === 'string' && stored.ollama.endpoint.trim()
+        ? stored.ollama.endpoint.trim()
+        : typeof legacyOllama.endpoint === 'string' && legacyOllama.endpoint.trim()
+          ? legacyOllama.endpoint.trim()
+          : DEFAULT_OLLAMA_CONFIG.endpoint;
+    const ollamaModel =
+      typeof stored.ollama?.model === 'string' && stored.ollama.model.trim()
+        ? stored.ollama.model.trim()
+        : typeof legacyOllama.model === 'string' && legacyOllama.model.trim()
+          ? legacyOllama.model.trim()
+          : DEFAULT_OLLAMA_CONFIG.model;
+    const watchBehavior: WatchModeBehavior =
+      stored.watchBehavior === 'auto' || stored.watchBehavior === 'queue'
+        ? stored.watchBehavior
+        : DEFAULT_APP_SETTINGS.watchBehavior;
+
     const loaded: AppSettings = {
       // Never persist or restore API keys from cleartext localStorage (session-only).
       geminiApiKey: '',
@@ -1647,14 +1669,12 @@ export const fileEngine = {
           ? stored.enableGoogleSearch
           : DEFAULT_APP_SETTINGS.enableGoogleSearch,
       archiveFormat: validFormat,
+      ollama: { endpoint: ollamaEndpoint, model: ollamaModel },
+      watchBehavior,
     };
     // Scrub any legacy key or invalid model name stored by an earlier version.
-    if (('geminiApiKey' in stored && stored.geminiApiKey) || storedModel !== validModel) {
-      writeLocalStorage(STORAGE_KEYS.settings, {
-        geminiModel: loaded.geminiModel,
-        enableGoogleSearch: loaded.enableGoogleSearch,
-        archiveFormat: loaded.archiveFormat,
-      });
+    if (('geminiApiKey' in stored && stored.geminiApiKey) || (storedModel && storedModel !== validModel)) {
+      this.saveSettings(loaded);
     }
     return loaded;
   },
@@ -1665,6 +1685,11 @@ export const fileEngine = {
       geminiModel: settings.geminiModel,
       enableGoogleSearch: settings.enableGoogleSearch,
       archiveFormat: settings.archiveFormat,
+      ollama: {
+        endpoint: settings.ollama.endpoint,
+        model: settings.ollama.model,
+      },
+      watchBehavior: settings.watchBehavior,
     });
   },
 

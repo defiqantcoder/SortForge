@@ -26,7 +26,6 @@ import {
   type AppSettings,
   type ArchiveFormat,
   type ConflictMode,
-  type OllamaConfig,
   type ServerConfigStatus,
   type WatchModeBehavior,
 } from '../services/fileEngine';
@@ -38,8 +37,6 @@ interface SettingsModalProps {
   onUpdateAppSettings: (next: AppSettings) => void;
   aiMode: AiMode;
   onChangeAiMode: (mode: AiMode) => void;
-  ollamaConfig: OllamaConfig;
-  onUpdateOllamaConfig: (next: OllamaConfig) => void;
   conflictMode: ConflictMode;
   onChangeConflictMode: (mode: ConflictMode) => void;
   zipSubfolders: boolean;
@@ -48,8 +45,6 @@ interface SettingsModalProps {
   onChangeZipIndividualExe: (value: boolean) => void;
   watchEnabled: boolean;
   onChangeWatchEnabled: (value: boolean) => void;
-  watchBehavior: WatchModeBehavior;
-  onChangeWatchBehavior: (value: WatchModeBehavior) => void;
   recentFolderCount: number;
   onClearRecentFolders: () => void;
   onResetRules: () => void;
@@ -69,8 +64,6 @@ export function SettingsModal({
   onUpdateAppSettings,
   aiMode,
   onChangeAiMode,
-  ollamaConfig,
-  onUpdateOllamaConfig,
   conflictMode,
   onChangeConflictMode,
   zipSubfolders,
@@ -79,8 +72,6 @@ export function SettingsModal({
   onChangeZipIndividualExe,
   watchEnabled,
   onChangeWatchEnabled,
-  watchBehavior,
-  onChangeWatchBehavior,
   recentFolderCount,
   onClearRecentFolders,
   onResetRules,
@@ -91,6 +82,12 @@ export function SettingsModal({
   const [showKey, setShowKey] = useState(false);
   const [serverStatus, setServerStatus] = useState<ServerConfigStatus | null>(null);
   const [testState, setTestState] = useState<TestState>({ status: 'idle' });
+
+  // Single persistence gateway for all AppSettings (non-sensitive fields only).
+  const commitSettings = (next: AppSettings) => {
+    fileEngine.saveSettings(next);
+    onUpdateAppSettings(next);
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -126,7 +123,7 @@ export function SettingsModal({
   const handleSaveApiConfig = () => {
     const cleanedKey = draftKey.trim();
     const cleanedModel = draftModel.trim() || DEFAULT_APP_SETTINGS.geminiModel;
-    onUpdateAppSettings({
+    commitSettings({
       ...appSettings,
       geminiApiKey: cleanedKey,
       geminiModel: cleanedModel,
@@ -141,7 +138,7 @@ export function SettingsModal({
 
   const handleClearKey = () => {
     setDraftKey('');
-    onUpdateAppSettings({
+    commitSettings({
       ...appSettings,
       geminiApiKey: '',
     });
@@ -169,16 +166,18 @@ export function SettingsModal({
   };
 
   const handleResetAllSettings = () => {
-    onUpdateAppSettings(DEFAULT_APP_SETTINGS);
-    onUpdateOllamaConfig(DEFAULT_OLLAMA_CONFIG);
+    const defaults: AppSettings = {
+      ...DEFAULT_APP_SETTINGS,
+      ollama: { ...DEFAULT_OLLAMA_CONFIG },
+    };
+    commitSettings(defaults);
     onChangeAiMode('off');
     onChangeConflictMode('Rename');
     onChangeZipSubfolders(false);
     onChangeZipIndividualExe(false);
     onChangeWatchEnabled(false);
-    onChangeWatchBehavior('queue');
     setDraftKey('');
-    setDraftModel(DEFAULT_APP_SETTINGS.geminiModel);
+    setDraftModel(defaults.geminiModel);
     setTestState({ status: 'idle' });
     onNotify('All settings reset to defaults.');
   };
@@ -391,7 +390,7 @@ export function SettingsModal({
                 type="checkbox"
                 checked={appSettings.enableGoogleSearch}
                 onChange={(e) =>
-                  onUpdateAppSettings({
+                  commitSettings({
                     ...appSettings,
                     enableGoogleSearch: e.target.checked,
                   })
@@ -405,9 +404,12 @@ export function SettingsModal({
                 <span className="text-[11px] font-medium text-slate-300">Ollama Endpoint</span>
                 <input
                   type="text"
-                  value={ollamaConfig.endpoint}
+                  value={appSettings.ollama.endpoint}
                   onChange={(e) =>
-                    onUpdateOllamaConfig({ ...ollamaConfig, endpoint: e.target.value })
+                    commitSettings({
+                      ...appSettings,
+                      ollama: { ...appSettings.ollama, endpoint: e.target.value },
+                    })
                   }
                   placeholder={DEFAULT_OLLAMA_CONFIG.endpoint}
                   className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-indigo-500"
@@ -417,9 +419,12 @@ export function SettingsModal({
                 <span className="text-[11px] font-medium text-slate-300">Ollama Model</span>
                 <input
                   type="text"
-                  value={ollamaConfig.model}
+                  value={appSettings.ollama.model}
                   onChange={(e) =>
-                    onUpdateOllamaConfig({ ...ollamaConfig, model: e.target.value })
+                    commitSettings({
+                      ...appSettings,
+                      ollama: { ...appSettings.ollama, model: e.target.value },
+                    })
                   }
                   placeholder={DEFAULT_OLLAMA_CONFIG.model}
                   className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-indigo-500"
@@ -456,7 +461,7 @@ export function SettingsModal({
                 <select
                   value={appSettings.archiveFormat}
                   onChange={(e) =>
-                    onUpdateAppSettings({
+                    commitSettings({
                       ...appSettings,
                       archiveFormat: e.target.value as ArchiveFormat,
                     })
@@ -475,8 +480,13 @@ export function SettingsModal({
             <label className="block space-y-1">
               <span className="text-[11px] text-slate-400">Watch Folder Behavior</span>
               <select
-                value={watchBehavior}
-                onChange={(e) => onChangeWatchBehavior(e.target.value as WatchModeBehavior)}
+                value={appSettings.watchBehavior}
+                onChange={(e) =>
+                  commitSettings({
+                    ...appSettings,
+                    watchBehavior: e.target.value as WatchModeBehavior,
+                  })
+                }
                 className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-indigo-500"
               >
                 <option value="queue">Queue for Approval</option>

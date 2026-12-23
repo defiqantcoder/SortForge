@@ -21,25 +21,22 @@ import {
   FolderArchive,
 } from 'lucide-react';
 import {
-  ARCHIVE_FORMAT_OPTIONS,
   COMMON_WINDOWS_FOLDERS,
   DEFAULT_RULES,
   computePreFlightSummary,
   fileEngine,
+  getArchiveFormatOption,
   isTauriRuntime,
   type AiClassificationMap,
   type AiMode,
   type AppSettings,
-  type ArchiveFormat,
   type BatchLog,
   type ConflictMode,
   type FileKind,
   type ManualOverrideMap,
-  type OllamaConfig,
   type ScannedFile,
   type SortedTreeItem,
   type SortingRule,
-  type WatchModeBehavior,
 } from './services/fileEngine';
 import { PreviewTab } from './components/PreviewTab';
 import { RulesTab } from './components/RulesTab';
@@ -77,11 +74,9 @@ export default function App() {
   const [rulesLoaded, setRulesLoaded] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Settings & Safety Controls
+  // Settings & Safety Controls (Gemini model, Google Search, archive format,
+  // Ollama config, and watch behavior are owned & persisted by SettingsModal)
   const [aiMode, setAiMode] = useState<AiMode>('off');
-  const [ollamaConfig, setOllamaConfig] = useState<OllamaConfig>(() =>
-    fileEngine.loadOllamaConfig(),
-  );
   const [appSettings, setAppSettings] = useState<AppSettings>(() =>
     fileEngine.loadSettings(),
   );
@@ -93,7 +88,6 @@ export default function App() {
 
   // Watch Folder / Auto-Sort State
   const [watchEnabled, setWatchEnabled] = useState(false);
-  const [watchBehavior, setWatchBehavior] = useState<WatchModeBehavior>('queue');
 
   // Live AI Classification State (Gemini + Ollama)
   const [aiOverrides, setAiOverrides] = useState<AiClassificationMap>({});
@@ -179,15 +173,6 @@ export default function App() {
     fileEngine.saveSortedTreeLocal(sortedTree);
   }, [sortedTree]);
 
-  // Persist Ollama & app settings
-  useEffect(() => {
-    fileEngine.saveOllamaConfig(ollamaConfig);
-  }, [ollamaConfig]);
-
-  useEffect(() => {
-    fileEngine.saveSettings(appSettings);
-  }, [appSettings]);
-
   // Start/stop native Tauri folder watcher when watchEnabled changes
   useEffect(() => {
     if (!watchEnabled) {
@@ -232,7 +217,7 @@ export default function App() {
             : await fileEngine.classifyFilesWithOllama(
                 files,
                 rules,
-                ollamaConfig,
+                appSettings.ollama,
                 controller.signal,
               );
         if (!cancelled) {
@@ -241,7 +226,7 @@ export default function App() {
           const label =
             aiMode === 'gemini'
               ? `Gemini (${appSettings.geminiModel})`
-              : `Ollama (${ollamaConfig.model})`;
+              : `Ollama (${appSettings.ollama.model})`;
           showToast(
             `${label} classified ${count} file${count !== 1 ? 's' : ''} with confidence scores.`,
           );
@@ -270,7 +255,7 @@ export default function App() {
       cancelled = true;
       controller.abort();
     };
-  }, [aiMode, files, rules, ollamaConfig, appSettings, aiRunCounter, showToast]);
+  }, [aiMode, files, rules, appSettings, aiRunCounter, showToast]);
 
   const recordRecentFolder = useCallback((folderPath: string) => {
     setRecentFolders((prev) => {
@@ -480,7 +465,7 @@ export default function App() {
   const handleSimulateIncomingWatchFile = async () => {
     const incoming = fileEngine.createSimulatedIncomingFile(baseDir);
 
-    if (watchBehavior === 'auto') {
+    if (appSettings.watchBehavior === 'auto') {
       const singlePlan = fileEngine.buildDryRunPlan(
         [incoming],
         rules,
@@ -812,31 +797,6 @@ export default function App() {
                 ))}
               </div>
 
-              {aiMode === 'ollama' && (
-                <div className="grid grid-cols-2 gap-1.5 pt-0.5">
-                  <input
-                    type="text"
-                    aria-label="Ollama endpoint URL"
-                    value={ollamaConfig.endpoint}
-                    onChange={(e) =>
-                      setOllamaConfig((c) => ({ ...c, endpoint: e.target.value }))
-                    }
-                    placeholder="http://localhost:11434"
-                    className="bg-slate-950 border border-slate-800 rounded px-2 py-1 text-[10px] font-mono text-slate-300 focus:outline-none focus:border-indigo-500"
-                  />
-                  <input
-                    type="text"
-                    aria-label="Ollama model name"
-                    value={ollamaConfig.model}
-                    onChange={(e) =>
-                      setOllamaConfig((c) => ({ ...c, model: e.target.value }))
-                    }
-                    placeholder="llama3.2"
-                    className="bg-slate-950 border border-slate-800 rounded px-2 py-1 text-[10px] font-mono text-slate-300 focus:outline-none focus:border-indigo-500"
-                  />
-                </div>
-              )}
-
               <div className="text-[11px] text-slate-500 leading-relaxed">
                 {aiMode === 'off' && 'Deterministic keyword & PE metadata matching.'}
                 {aiMode !== 'off' && isClassifyingAi && (
@@ -845,7 +805,7 @@ export default function App() {
                     Classifying via{' '}
                     {aiMode === 'gemini'
                       ? `Gemini (${appSettings.geminiModel})`
-                      : `Ollama (${ollamaConfig.model})`}
+                      : `Ollama (${appSettings.ollama.model})`}
                     ...
                   </span>
                 )}
@@ -854,13 +814,27 @@ export default function App() {
                 )}
                 {aiMode === 'gemini' && !isClassifyingAi && !aiError && (
                   <span>
-                    Live Gemini ({appSettings.geminiModel}) filename, snippet &amp; PE metadata
-                    classification enabled.
+                    Live Gemini ({appSettings.geminiModel})
+                    {appSettings.enableGoogleSearch ? ' + Google Search' : ''} enabled.{' '}
+                    <button
+                      type="button"
+                      onClick={() => setSettingsOpen(true)}
+                      className="text-indigo-400 hover:text-indigo-300 underline cursor-pointer"
+                    >
+                      Configure
+                    </button>
                   </span>
                 )}
                 {aiMode === 'ollama' && !isClassifyingAi && !aiError && (
                   <span>
-                    Local Ollama ({ollamaConfig.model}) offline JSON classification enabled.
+                    Local Ollama ({appSettings.ollama.model}) offline JSON classification.{' '}
+                    <button
+                      type="button"
+                      onClick={() => setSettingsOpen(true)}
+                      className="text-indigo-400 hover:text-indigo-300 underline cursor-pointer"
+                    >
+                      Configure
+                    </button>
                   </span>
                 )}
               </div>
@@ -886,25 +860,21 @@ export default function App() {
                 </select>
               </label>
 
-              <label className="block space-y-1">
-                <span className="text-[11px] text-slate-400">Compression Format</span>
-                <select
-                  value={appSettings.archiveFormat}
-                  onChange={(e) =>
-                    setAppSettings((s) => ({
-                      ...s,
-                      archiveFormat: e.target.value as ArchiveFormat,
-                    }))
-                  }
-                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-indigo-500"
+              <div className="flex items-center justify-between text-[11px] text-slate-400 pt-0.5">
+                <span>
+                  Format:{' '}
+                  <span className="font-mono text-slate-200">
+                    {getArchiveFormatOption(appSettings.archiveFormat).label}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSettingsOpen(true)}
+                  className="text-indigo-400 hover:text-indigo-300 underline cursor-pointer"
                 >
-                  {ARCHIVE_FORMAT_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  Change
+                </button>
+              </div>
 
               <label className="flex items-center justify-between gap-2 text-xs text-slate-300 cursor-pointer pt-0.5">
                 <span>Zip sorted subfolders</span>
@@ -945,7 +915,7 @@ export default function App() {
                     setWatchEnabled(next);
                     showToast(
                       next
-                        ? `Watching ${baseDir} (${watchBehavior === 'auto' ? 'Auto-sort' : 'Queue for approval'}).`
+                        ? `Watching ${baseDir} (${appSettings.watchBehavior === 'auto' ? 'Auto-sort' : 'Queue for approval'}).`
                         : 'Folder watcher stopped.',
                     );
                   }}
@@ -955,15 +925,23 @@ export default function App() {
 
               {watchEnabled && (
                 <div className="space-y-2">
-                  <select
-                    aria-label="Watch folder behavior"
-                    value={watchBehavior}
-                    onChange={(e) => setWatchBehavior(e.target.value as WatchModeBehavior)}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-slate-200 focus:outline-none focus:border-emerald-500"
-                  >
-                    <option value="queue">Queue new files for approval</option>
-                    <option value="auto">Auto-sort immediately</option>
-                  </select>
+                  <div className="flex items-center justify-between text-[11px] text-slate-400">
+                    <span>
+                      Mode:{' '}
+                      <span className="text-slate-200">
+                        {appSettings.watchBehavior === 'auto'
+                          ? 'Auto-sort immediately'
+                          : 'Queue for approval'}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSettingsOpen(true)}
+                      className="text-indigo-400 hover:text-indigo-300 underline cursor-pointer"
+                    >
+                      Change
+                    </button>
+                  </div>
 
                   {!isTauriRuntime() && (
                     <button
@@ -1101,8 +1079,6 @@ export default function App() {
         onUpdateAppSettings={setAppSettings}
         aiMode={aiMode}
         onChangeAiMode={setAiMode}
-        ollamaConfig={ollamaConfig}
-        onUpdateOllamaConfig={setOllamaConfig}
         conflictMode={conflictMode}
         onChangeConflictMode={setConflictMode}
         zipSubfolders={zipSubfolders}
@@ -1111,8 +1087,6 @@ export default function App() {
         onChangeZipIndividualExe={setZipIndividualExe}
         watchEnabled={watchEnabled}
         onChangeWatchEnabled={setWatchEnabled}
-        watchBehavior={watchBehavior}
-        onChangeWatchBehavior={setWatchBehavior}
         recentFolderCount={recentFolders.length}
         onClearRecentFolders={() => {
           fileEngine.clearRecentFolders();
