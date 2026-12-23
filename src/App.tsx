@@ -17,6 +17,7 @@ import {
   ChevronDown,
   Radio,
   Plus,
+  Settings,
 } from 'lucide-react';
 import {
   COMMON_WINDOWS_FOLDERS,
@@ -26,6 +27,7 @@ import {
   isTauriRuntime,
   type AiClassificationMap,
   type AiMode,
+  type AppSettings,
   type BatchLog,
   type ConflictMode,
   type FileKind,
@@ -39,6 +41,7 @@ import {
 import { PreviewTab } from './components/PreviewTab';
 import { RulesTab } from './components/RulesTab';
 import { LogTab, TreeTab } from './components/TreeAndLogTabs';
+import { SettingsModal } from './components/SettingsModal';
 
 type ActiveTab = 'preview' | 'tree' | 'rules' | 'log';
 
@@ -75,6 +78,10 @@ export default function App() {
   const [ollamaConfig, setOllamaConfig] = useState<OllamaConfig>(() =>
     fileEngine.loadOllamaConfig(),
   );
+  const [appSettings, setAppSettings] = useState<AppSettings>(() =>
+    fileEngine.loadSettings(),
+  );
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [conflictMode, setConflictMode] = useState<ConflictMode>('Rename');
   const [zipSubfolders, setZipSubfolders] = useState(false);
   const [zipIndividualExe, setZipIndividualExe] = useState(false);
@@ -167,10 +174,14 @@ export default function App() {
     fileEngine.saveSortedTreeLocal(sortedTree);
   }, [sortedTree]);
 
-  // Persist Ollama config
+  // Persist Ollama & app settings
   useEffect(() => {
     fileEngine.saveOllamaConfig(ollamaConfig);
   }, [ollamaConfig]);
+
+  useEffect(() => {
+    fileEngine.saveSettings(appSettings);
+  }, [appSettings]);
 
   // Start/stop native Tauri folder watcher when watchEnabled changes
   useEffect(() => {
@@ -208,7 +219,11 @@ export default function App() {
       try {
         const classifications =
           aiMode === 'gemini'
-            ? await fileEngine.classifyFilesWithGemini(files, rules, controller.signal)
+            ? await fileEngine.classifyFilesWithGemini(files, rules, controller.signal, {
+                apiKey: appSettings.geminiApiKey,
+                model: appSettings.geminiModel,
+                useGoogleSearch: appSettings.enableGoogleSearch,
+              })
             : await fileEngine.classifyFilesWithOllama(
                 files,
                 rules,
@@ -247,7 +262,7 @@ export default function App() {
       cancelled = true;
       controller.abort();
     };
-  }, [aiMode, files, rules, ollamaConfig, aiRunCounter, showToast]);
+  }, [aiMode, files, rules, ollamaConfig, appSettings, aiRunCounter, showToast]);
 
   const recordRecentFolder = useCallback((folderPath: string) => {
     setRecentFolders((prev) => {
@@ -660,6 +675,16 @@ export default function App() {
 
           <button
             type="button"
+            onClick={() => setSettingsOpen(true)}
+            aria-label="Open Settings"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer"
+          >
+            <Settings className="w-3.5 h-3.5 text-slate-300" />
+            <span className="hidden sm:inline">Settings</span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleLoadSample}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm shadow-indigo-500/25 transition cursor-pointer"
           >
@@ -1000,6 +1025,36 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {/* Settings Modal */}
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        appSettings={appSettings}
+        onUpdateAppSettings={setAppSettings}
+        aiMode={aiMode}
+        onChangeAiMode={setAiMode}
+        ollamaConfig={ollamaConfig}
+        onUpdateOllamaConfig={setOllamaConfig}
+        conflictMode={conflictMode}
+        onChangeConflictMode={setConflictMode}
+        zipSubfolders={zipSubfolders}
+        onChangeZipSubfolders={setZipSubfolders}
+        zipIndividualExe={zipIndividualExe}
+        onChangeZipIndividualExe={setZipIndividualExe}
+        watchEnabled={watchEnabled}
+        onChangeWatchEnabled={setWatchEnabled}
+        watchBehavior={watchBehavior}
+        onChangeWatchBehavior={setWatchBehavior}
+        recentFolderCount={recentFolders.length}
+        onClearRecentFolders={() => {
+          fileEngine.clearRecentFolders();
+          setRecentFolders([]);
+          showToast('Cleared recent folders list.');
+        }}
+        onResetRules={handleResetDefaultRules}
+        onNotify={showToast}
+      />
     </div>
   );
 }

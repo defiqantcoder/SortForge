@@ -126,6 +126,23 @@ export interface OllamaConfig {
   model: string;
 }
 
+export interface AppSettings {
+  geminiApiKey: string;
+  geminiModel: string;
+  enableGoogleSearch: boolean;
+}
+
+export interface GeminiClassifyOptions {
+  apiKey?: string;
+  model?: string;
+  useGoogleSearch?: boolean;
+}
+
+export interface ServerConfigStatus {
+  geminiConfigured: boolean;
+  defaultModel: string;
+}
+
 export interface RawAiClassificationItem {
   fileId?: unknown;
   destination?: unknown;
@@ -149,7 +166,14 @@ export const STORAGE_KEYS = {
   sortedTree: 'sortforge_sorted_tree_v1',
   recentFolders: 'sortforge_recent_folders_v1',
   ollamaConfig: 'sortforge_ollama_config_v1',
+  settings: 'sortforge_settings_v1',
 } as const;
+
+export const DEFAULT_APP_SETTINGS: AppSettings = {
+  geminiApiKey: '',
+  geminiModel: 'gemini-helium',
+  enableGoogleSearch: true,
+};
 
 export const COMMON_WINDOWS_FOLDERS = [
   { label: 'Downloads', path: 'C:\\Users\\Alex\\Downloads' },
@@ -950,13 +974,22 @@ export const fileEngine = {
     files: ScannedFile[],
     rules: SortingRule[],
     signal?: AbortSignal,
+    options?: GeminiClassifyOptions,
   ): Promise<AiClassificationMap> {
     if (files.length === 0) return {};
 
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const apiKey = options?.apiKey?.trim();
+    if (apiKey) {
+      headers['x-gemini-api-key'] = apiKey;
+    }
+
     const response = await fetch('/api/classify', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
+        model: options?.model?.trim() || DEFAULT_APP_SETTINGS.geminiModel,
+        useGoogleSearch: options?.useGoogleSearch ?? DEFAULT_APP_SETTINGS.enableGoogleSearch,
         files: files.map((f) => ({
           id: f.id,
           name: f.name,
@@ -1335,11 +1368,87 @@ export const fileEngine = {
     writeLocalStorage(STORAGE_KEYS.recentFolders, folders.slice(0, 8));
   },
 
+  async fetchServerConfigStatus(): Promise<ServerConfigStatus | null> {
+    try {
+      const response = await fetch('/api/config/status');
+      if (!response.ok) return null;
+      const data = await response.json();
+      return {
+        geminiConfigured: Boolean(data?.geminiConfigured),
+        defaultModel:
+          typeof data?.defaultModel === 'string' && data.defaultModel.trim()
+            ? data.defaultModel
+            : DEFAULT_APP_SETTINGS.geminiModel,
+      };
+    } catch {
+      return null;
+    }
+  },
+
+  async testGeminiConnection(options?: {
+    apiKey?: string;
+    model?: string;
+  }): Promise<{ ok: boolean; model?: string; error?: string }> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const apiKey = options?.apiKey?.trim();
+    if (apiKey) {
+      headers['x-gemini-api-key'] = apiKey;
+    }
+    try {
+      const response = await fetch('/api/config/test-gemini', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model: options?.model?.trim() || DEFAULT_APP_SETTINGS.geminiModel,
+        }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        return {
+          ok: false,
+          error:
+            typeof payload?.error === 'string'
+              ? payload.error
+              : `Connection test failed (HTTP ${response.status}).`,
+        };
+      }
+      return { ok: true, model: payload?.model };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to reach the SortForge server.',
+      };
+    }
+  },
+
   loadOllamaConfig(): OllamaConfig {
     return readLocalStorage<OllamaConfig>(STORAGE_KEYS.ollamaConfig, DEFAULT_OLLAMA_CONFIG);
   },
 
   saveOllamaConfig(config: OllamaConfig): void {
     writeLocalStorage(STORAGE_KEYS.ollamaConfig, config);
+  },
+
+  loadSettings(): AppSettings {
+    const stored = readLocalStorage<Partial<AppSettings>>(STORAGE_KEYS.settings, {});
+    return {
+      geminiApiKey: typeof stored.geminiApiKey === 'string' ? stored.geminiApiKey : '',
+      geminiModel:
+        typeof stored.geminiModel === 'string' && stored.geminiModel.trim()
+          ? stored.geminiModel
+          : DEFAULT_APP_SETTINGS.geminiModel,
+      enableGoogleSearch:
+        typeof stored.enableGoogleSearch === 'boolean'
+          ? stored.enableGoogleSearch
+          : DEFAULT_APP_SETTINGS.enableGoogleSearch,
+    };
+  },
+
+  saveSettings(settings: AppSettings): void {
+    writeLocalStorage(STORAGE_KEYS.settings, settings);
+  },
+
+  clearRecentFolders(): void {
+    writeLocalStorage(STORAGE_KEYS.recentFolders, []);
   },
 };
