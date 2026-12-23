@@ -18,6 +18,7 @@ import {
   Radio,
   Plus,
   Settings,
+  FolderArchive,
 } from 'lucide-react';
 import {
   ARCHIVE_FORMAT_OPTIONS,
@@ -44,6 +45,7 @@ import { PreviewTab } from './components/PreviewTab';
 import { RulesTab } from './components/RulesTab';
 import { LogTab, TreeTab } from './components/TreeAndLogTabs';
 import { SettingsModal } from './components/SettingsModal';
+import { UnzipFolderModal } from './components/UnzipFolderModal';
 
 type ActiveTab = 'preview' | 'tree' | 'rules' | 'log';
 
@@ -84,6 +86,7 @@ export default function App() {
     fileEngine.loadSettings(),
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [unzipOpen, setUnzipOpen] = useState(false);
   const [conflictMode, setConflictMode] = useState<ConflictMode>('Rename');
   const [zipSubfolders, setZipSubfolders] = useState(false);
   const [zipIndividualExe, setZipIndividualExe] = useState(false);
@@ -684,6 +687,16 @@ export default function App() {
 
           <button
             type="button"
+            onClick={() => setUnzipOpen(true)}
+            aria-label="Undo layered zips and archives"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer"
+          >
+            <FolderArchive className="w-3.5 h-3.5 text-cyan-400" />
+            <span className="hidden sm:inline">Undo Zips</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setSettingsOpen(true)}
             aria-label="Open Settings"
             className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer"
@@ -1082,6 +1095,29 @@ export default function App() {
           showToast('Cleared recent folders list.');
         }}
         onResetRules={handleResetDefaultRules}
+        onNotify={showToast}
+      />
+
+      {/* Undo Layered Zips Modal */}
+      <UnzipFolderModal
+        open={unzipOpen}
+        onClose={() => setUnzipOpen(false)}
+        defaultFolder={baseDir}
+        onCompleted={async (folderPath, res) => {
+          showToast(
+            `Restored ${res.restoredFiles} file${res.restoredFiles !== 1 ? 's' : ''} from ${res.archivesProcessed} archive${res.archivesProcessed !== 1 ? 's' : ''} (${res.maxDepthReached} layer${res.maxDepthReached !== 1 ? 's' : ''}).`,
+          );
+          if (isTauriRuntime()) {
+            try {
+              const rescanned = await fileEngine.scanFolder(folderPath);
+              setBaseDir(folderPath);
+              setFiles(rescanned);
+              recordRecentFolder(folderPath);
+            } catch {
+              // Ignore scan error after extraction
+            }
+          }
+        }}
         onNotify={showToast}
       />
     </div>

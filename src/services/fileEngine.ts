@@ -165,6 +165,25 @@ export interface UndoBatchResult {
   timestamp: string;
 }
 
+export interface UnzipRecursiveResult {
+  folderPath: string;
+  archivesProcessed: number;
+  restoredFiles: number;
+  archivesRemoved: number;
+  maxDepthReached: number;
+  errors: string[];
+}
+
+export function isArchiveFilename(name: string): boolean {
+  const lower = name.trim().toLowerCase();
+  return (
+    lower.endsWith('.zip') ||
+    lower.endsWith('.7z') ||
+    lower.endsWith('.tar.gz') ||
+    lower.endsWith('.tgz')
+  );
+}
+
 export interface SortedTreeItem {
   name: string;
   zipped: boolean;
@@ -1442,6 +1461,19 @@ export const fileEngine = {
       revertedCount: lastBatch.operations.length,
       timestamp: new Date().toISOString(),
     };
+  },
+
+  async undoNestedArchives(
+    folderPath: string,
+    removeArchives: boolean,
+  ): Promise<UnzipRecursiveResult> {
+    if (!isTauriRuntime()) {
+      throw new Error('Recursive archive extraction requires the SortForge desktop app.');
+    }
+    return invokeTauri<UnzipRecursiveResult>('undo_nested_archives', {
+      folderPath,
+      removeArchives,
+    });
   },
 
   async undoBatchAsync(
