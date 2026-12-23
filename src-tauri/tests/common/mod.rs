@@ -80,7 +80,7 @@ pub fn build_docx(paragraphs: &[&str]) -> Vec<u8> {
 pub fn zip_entry_names(path: &Path) -> Vec<String> {
     let mut archive = ZipArchive::new(fs::File::open(path).unwrap()).unwrap();
     (0..archive.len())
-        .map(|i| archive.by_index(i).unwrap().name().to_string())
+        .map(|i| archive.by_index(i).unwrap().name().unwrap().into_owned())
         .collect()
 }
 
