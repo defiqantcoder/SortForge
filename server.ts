@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import rateLimit from 'express-rate-limit';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
@@ -32,6 +33,10 @@ interface ClassifyFilePayload {
     ProductName?: string;
     CompanyName?: string;
     FileVersion?: string;
+    signature?: {
+      signed: boolean;
+      signer?: string | null;
+    } | null;
   } | null;
 }
 
@@ -106,7 +111,22 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '2mb' }));
 
-  app.post('/api/classify', async (req, res) => {
+  const apiLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 20,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    message: { error: 'Too many classification requests. Please wait a minute and try again.' },
+  });
+
+  const staticLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 120,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+  });
+
+  app.post('/api/classify', apiLimiter, async (req, res) => {
     const ai = createGeminiClient();
     if (!ai) {
       res.status(503).json({
@@ -278,7 +298,7 @@ async function startServer() {
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
-    app.get('/{*splat}', (_req, res) => {
+    app.get('/{*splat}', staticLimiter, (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
