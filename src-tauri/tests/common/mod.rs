@@ -1,7 +1,7 @@
 //! Shared fixtures for SortForge integration tests.
 #![allow(dead_code)]
 
-use sortforge_lib::{DryRunItem, ExecuteBatchOptions};
+use sortforge_lib::{ArchiveFormat, DryRunItem, ExecuteBatchOptions};
 use std::fs;
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
@@ -127,6 +127,7 @@ pub fn options(dir: &Path, zip_subfolders: bool, zip_individual_exe: bool) -> Ex
         zip_subfolders,
         zip_individual_exe,
         base_dir: dir.to_string_lossy().to_string(),
+        archive_format: ArchiveFormat::Zip,
     }
 }
 

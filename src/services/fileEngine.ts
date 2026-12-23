@@ -10,6 +10,55 @@
 export type FileKind = 'document' | 'executable';
 export type AiMode = 'off' | 'gemini' | 'ollama';
 export type ConflictMode = 'Rename' | 'Skip' | 'Overwrite';
+export type ArchiveFormat = 'zip' | 'zip-store' | '7z' | 'tar.gz';
+
+export interface ArchiveFormatOption {
+  id: ArchiveFormat;
+  label: string;
+  ext: '.zip' | '.7z' | '.tar.gz';
+  description: string;
+  exeSavingsRatio: number;
+  docSavingsRatio: number;
+}
+
+export const ARCHIVE_FORMAT_OPTIONS: readonly ArchiveFormatOption[] = [
+  {
+    id: 'zip',
+    label: 'ZIP (Deflate)',
+    ext: '.zip',
+    description: 'Balanced speed & universal Windows support',
+    exeSavingsRatio: 0.18,
+    docSavingsRatio: 0.42,
+  },
+  {
+    id: '7z',
+    label: '7-Zip (LZMA2)',
+    ext: '.7z',
+    description: 'Strongest compression ratio (pure Rust)',
+    exeSavingsRatio: 0.24,
+    docSavingsRatio: 0.52,
+  },
+  {
+    id: 'tar.gz',
+    label: 'Tar + Gzip (.tar.gz)',
+    ext: '.tar.gz',
+    description: 'Cross-platform compressed tarball',
+    exeSavingsRatio: 0.19,
+    docSavingsRatio: 0.44,
+  },
+  {
+    id: 'zip-store',
+    label: 'ZIP (Stored / Fastest)',
+    ext: '.zip',
+    description: 'No compression — instant archiving',
+    exeSavingsRatio: 0,
+    docSavingsRatio: 0,
+  },
+] as const;
+
+export function getArchiveFormatOption(format?: ArchiveFormat): ArchiveFormatOption {
+  return ARCHIVE_FORMAT_OPTIONS.find((opt) => opt.id === format) ?? ARCHIVE_FORMAT_OPTIONS[0];
+}
 export type DryRunStatus = 'Move' | 'Rename' | 'Skip' | 'Overwrite' | 'Excluded' | 'Protected';
 export type ConfidenceLevel = 'High' | 'Medium' | 'Low';
 export type WatchModeBehavior = 'queue' | 'auto';
@@ -86,6 +135,7 @@ export interface ExecuteBatchOptions {
   zipSubfolders: boolean;
   zipIndividualExe: boolean;
   baseDir: string;
+  archiveFormat?: ArchiveFormat;
 }
 
 export interface BatchOperation {
@@ -105,6 +155,7 @@ export interface BatchLog {
   totalMoved: number;
   zipSubfolders: boolean;
   zipIndividualExe: boolean;
+  archiveFormat?: ArchiveFormat;
   operations: BatchOperation[];
 }
 
@@ -124,6 +175,24 @@ export interface SortedTreeItem {
 export interface OllamaConfig {
   endpoint: string;
   model: string;
+}
+
+export interface AppSettings {
+  geminiApiKey: string;
+  geminiModel: string;
+  enableGoogleSearch: boolean;
+  archiveFormat: ArchiveFormat;
+}
+
+export interface GeminiClassifyOptions {
+  apiKey?: string;
+  model?: string;
+  useGoogleSearch?: boolean;
+}
+
+export interface ServerConfigStatus {
+  geminiConfigured: boolean;
+  defaultModel: string;
 }
 
 export interface RawAiClassificationItem {
@@ -149,7 +218,15 @@ export const STORAGE_KEYS = {
   sortedTree: 'sortforge_sorted_tree_v1',
   recentFolders: 'sortforge_recent_folders_v1',
   ollamaConfig: 'sortforge_ollama_config_v1',
+  settings: 'sortforge_settings_v1',
 } as const;
+
+export const DEFAULT_APP_SETTINGS: AppSettings = {
+  geminiApiKey: '',
+  geminiModel: 'gemini-helium',
+  enableGoogleSearch: true,
+  archiveFormat: 'zip',
+};
 
 export const COMMON_WINDOWS_FOLDERS = [
   { label: 'Downloads', path: 'C:\\Users\\Alex\\Downloads' },
@@ -192,6 +269,71 @@ export const DEFAULT_RULES: SortingRule[] = [
     keywords: ['cheatsheet', 'tokio', 'rust', 'guide', 'manual', 'docs'],
     enabled: true,
   },
+  {
+    id: 'r-legal',
+    kind: 'document',
+    category: 'Legal',
+    keywords: ['contract', 'nda', 'agreement', 'terms', 'policy', 'license', 'deed'],
+    enabled: true,
+  },
+  {
+    id: 'r-sheet',
+    kind: 'document',
+    category: 'Spreadsheets',
+    keywords: ['.xlsx', '.xls', '.csv', '.ods', 'spreadsheet', 'workbook'],
+    enabled: true,
+  },
+  {
+    id: 'r-slides',
+    kind: 'document',
+    category: 'Presentations',
+    keywords: ['.pptx', '.ppt', '.key', '.odp', 'slides', 'deck', 'presentation'],
+    enabled: true,
+  },
+  {
+    id: 'r-edu',
+    kind: 'document',
+    category: 'Education',
+    keywords: ['syllabus', 'lecture', 'homework', 'essay', 'thesis', 'exam', 'transcript'],
+    enabled: true,
+  },
+  // Media & Creative Rules
+  {
+    id: 'r-img',
+    kind: 'document',
+    category: 'Images',
+    keywords: ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.heic', '.raw', 'screenshot'],
+    enabled: true,
+  },
+  {
+    id: 'r-vid',
+    kind: 'document',
+    category: 'Videos',
+    keywords: ['.mp4', '.mkv', '.mov', '.avi', '.webm', 'recording'],
+    enabled: true,
+  },
+  {
+    id: 'r-aud',
+    kind: 'document',
+    category: 'Audio',
+    keywords: ['.mp3', '.wav', '.flac', '.m4a', '.ogg', '.aac', 'podcast'],
+    enabled: true,
+  },
+  // Archives & Developer Files
+  {
+    id: 'r-arch',
+    kind: 'document',
+    category: 'Archives',
+    keywords: ['.zip', '.7z', '.rar', '.tar', '.gz', '.iso', 'backup'],
+    enabled: true,
+  },
+  {
+    id: 'r-code',
+    kind: 'document',
+    category: 'Code',
+    keywords: ['.ts', '.tsx', '.js', '.py', '.rs', '.go', '.java', '.sql', '.json', '.yaml', '.toml'],
+    enabled: true,
+  },
   // Executable Rules
   {
     id: 'r-sec',
@@ -226,6 +368,20 @@ export const DEFAULT_RULES: SortingRule[] = [
     kind: 'executable',
     category: 'Utilities',
     keywords: ['7-zip', '7z', 'winrar', 'rufus', 'powertoys', 'driver'],
+    enabled: true,
+  },
+  {
+    id: 'r-dev',
+    kind: 'executable',
+    category: 'DevTools',
+    keywords: ['git', 'docker', 'node', 'python', 'rustup', 'postman', 'terminal', 'cursor', 'jetbrains'],
+    enabled: true,
+  },
+  {
+    id: 'r-browser',
+    kind: 'executable',
+    category: 'Browsers',
+    keywords: ['chrome', 'firefox', 'brave', 'edge', 'opera', 'vivaldi', 'browser'],
     enabled: true,
   },
 ];
@@ -417,7 +573,7 @@ export function normalizeGeminiClassifications(
  */
 export function computePreFlightSummary(
   plan: DryRunItem[],
-  options: { zipSubfolders: boolean; zipIndividualExe: boolean },
+  options: { zipSubfolders: boolean; zipIndividualExe: boolean; archiveFormat?: ArchiveFormat },
 ): PreFlightSummary {
   let queuedFiles = 0;
   let queuedBytes = 0;
@@ -445,12 +601,13 @@ export function computePreFlightSummary(
       queuedFiles += 1;
       queuedBytes += bytes;
 
-      // Realistic compression savings estimates: ~42% for docs/text, ~18% for installers/exes
+      // Realistic compression savings estimates scaled by chosen archive format
+      const fmt = getArchiveFormatOption(options.archiveFormat);
       if (options.zipSubfolders) {
-        const ratio = item.type === 'executable' ? 0.18 : 0.42;
+        const ratio = item.type === 'executable' ? fmt.exeSavingsRatio : fmt.docSavingsRatio;
         estimatedZipSavingsBytes += Math.round(bytes * ratio);
       } else if (options.zipIndividualExe && item.type === 'executable') {
-        estimatedZipSavingsBytes += Math.round(bytes * 0.18);
+        estimatedZipSavingsBytes += Math.round(bytes * fmt.exeSavingsRatio);
       }
     }
   }
@@ -950,13 +1107,22 @@ export const fileEngine = {
     files: ScannedFile[],
     rules: SortingRule[],
     signal?: AbortSignal,
+    options?: GeminiClassifyOptions,
   ): Promise<AiClassificationMap> {
     if (files.length === 0) return {};
 
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const apiKey = options?.apiKey?.trim();
+    if (apiKey) {
+      headers['x-gemini-api-key'] = apiKey;
+    }
+
     const response = await fetch('/api/classify', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
+        model: options?.model?.trim() || DEFAULT_APP_SETTINGS.geminiModel,
+        useGoogleSearch: options?.useGoogleSearch ?? DEFAULT_APP_SETTINGS.enableGoogleSearch,
         files: files.map((f) => ({
           id: f.id,
           name: f.name,
@@ -1100,17 +1266,29 @@ export const fileEngine = {
 
     const matchingRules = rules.filter((r) => r.enabled && r.kind === file.type);
 
+    const fileExt = file.ext.toLowerCase();
     for (const rule of matchingRules) {
-      const matchedKeywords = rule.keywords.filter(
-        (kw) => kw.trim() && haystack.includes(kw.toLowerCase().trim()),
-      );
+      const matchedKeywords = rule.keywords.filter((kw) => {
+        const cleaned = kw.toLowerCase().trim();
+        if (!cleaned) return false;
+        // Entries starting with '.' match the exact file extension (avoiding .js matching .json).
+        if (cleaned.startsWith('.')) {
+          return fileExt === cleaned;
+        }
+        return haystack.includes(cleaned);
+      });
       if (matchedKeywords.length > 0) {
         const prefix = file.type === 'executable' ? 'Executables' : 'Documents';
+        const extMatched = matchedKeywords.some((k) => k.trim().startsWith('.'));
         const confidence: ConfidenceLevel =
-          matchedKeywords.length >= 2 || Boolean(file.peMetadata?.ProductName) ? 'High' : 'Medium';
+          matchedKeywords.length >= 2 || extMatched || Boolean(file.peMetadata?.ProductName)
+            ? 'High'
+            : 'Medium';
         return {
           destination: `${prefix}/${rule.category}`,
-          reason: `Keyword match (${rule.category})`,
+          reason: extMatched
+            ? `File extension match (${rule.category})`
+            : `Keyword match (${rule.category})`,
           confidence,
         };
       }
@@ -1213,6 +1391,7 @@ export const fileEngine = {
    */
   executeBatch(plan: DryRunItem[], options: ExecuteBatchOptions): BatchLog {
     const { zipSubfolders, zipIndividualExe, baseDir } = options;
+    const fmt = getArchiveFormatOption(options.archiveFormat);
     const batchId = `batch-${Date.now()}`;
     const timestamp = new Date().toISOString();
     const operations: BatchOperation[] = [];
@@ -1221,8 +1400,8 @@ export const fileEngine = {
       if (item.excluded || item.status === 'Skip' || item.status === 'Protected') continue;
 
       const shouldZipFile = zipIndividualExe && item.type === 'executable';
-      const outputFileName = shouldZipFile ? `${item.finalName}.zip` : item.finalName;
-      const destFolder = zipSubfolders ? `${item.destination}.zip` : item.destination;
+      const outputFileName = shouldZipFile ? `${item.finalName}${fmt.ext}` : item.finalName;
+      const destFolder = zipSubfolders ? `${item.destination}${fmt.ext}` : item.destination;
 
       operations.push({
         fileId: item.id,
@@ -1242,6 +1421,7 @@ export const fileEngine = {
       totalMoved: operations.length,
       zipSubfolders,
       zipIndividualExe,
+      archiveFormat: fmt.id,
       operations,
     };
   },
@@ -1335,11 +1515,91 @@ export const fileEngine = {
     writeLocalStorage(STORAGE_KEYS.recentFolders, folders.slice(0, 8));
   },
 
+  async fetchServerConfigStatus(): Promise<ServerConfigStatus | null> {
+    try {
+      const response = await fetch('/api/config/status');
+      if (!response.ok) return null;
+      const data = await response.json();
+      return {
+        geminiConfigured: Boolean(data?.geminiConfigured),
+        defaultModel:
+          typeof data?.defaultModel === 'string' && data.defaultModel.trim()
+            ? data.defaultModel
+            : DEFAULT_APP_SETTINGS.geminiModel,
+      };
+    } catch {
+      return null;
+    }
+  },
+
+  async testGeminiConnection(options?: {
+    apiKey?: string;
+    model?: string;
+  }): Promise<{ ok: boolean; model?: string; error?: string }> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const apiKey = options?.apiKey?.trim();
+    if (apiKey) {
+      headers['x-gemini-api-key'] = apiKey;
+    }
+    try {
+      const response = await fetch('/api/config/test-gemini', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model: options?.model?.trim() || DEFAULT_APP_SETTINGS.geminiModel,
+        }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        return {
+          ok: false,
+          error:
+            typeof payload?.error === 'string'
+              ? payload.error
+              : `Connection test failed (HTTP ${response.status}).`,
+        };
+      }
+      return { ok: true, model: payload?.model };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to reach the SortForge server.',
+      };
+    }
+  },
+
   loadOllamaConfig(): OllamaConfig {
     return readLocalStorage<OllamaConfig>(STORAGE_KEYS.ollamaConfig, DEFAULT_OLLAMA_CONFIG);
   },
 
   saveOllamaConfig(config: OllamaConfig): void {
     writeLocalStorage(STORAGE_KEYS.ollamaConfig, config);
+  },
+
+  loadSettings(): AppSettings {
+    const stored = readLocalStorage<Partial<AppSettings>>(STORAGE_KEYS.settings, {});
+    const validFormat = ARCHIVE_FORMAT_OPTIONS.some((o) => o.id === stored.archiveFormat)
+      ? (stored.archiveFormat as ArchiveFormat)
+      : DEFAULT_APP_SETTINGS.archiveFormat;
+    return {
+      geminiApiKey: typeof stored.geminiApiKey === 'string' ? stored.geminiApiKey : '',
+      geminiModel:
+        typeof stored.geminiModel === 'string' && stored.geminiModel.trim()
+          ? stored.geminiModel
+          : DEFAULT_APP_SETTINGS.geminiModel,
+      enableGoogleSearch:
+        typeof stored.enableGoogleSearch === 'boolean'
+          ? stored.enableGoogleSearch
+          : DEFAULT_APP_SETTINGS.enableGoogleSearch,
+      archiveFormat: validFormat,
+    };
+  },
+
+  saveSettings(settings: AppSettings): void {
+    writeLocalStorage(STORAGE_KEYS.settings, settings);
+  },
+
+  clearRecentFolders(): void {
+    writeLocalStorage(STORAGE_KEYS.recentFolders, []);
   },
 };

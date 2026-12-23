@@ -11,9 +11,30 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
-function createGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+const DEFAULT_GEMINI_MODEL = 'gemini-helium';
+const MODEL_NAME_RE = /^[a-zA-Z0-9._-]+$/;
+
+function resolveGeminiApiKey(override?: string): string | null {
+  const candidate = (override ?? process.env.GEMINI_API_KEY ?? '').trim();
+  if (!candidate || candidate === 'MY_GEMINI_API_KEY') {
+    return null;
+  }
+  return candidate;
+}
+
+function resolveModelName(raw?: unknown): string {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.length > 0 && trimmed.length <= 80 && MODEL_NAME_RE.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return DEFAULT_GEMINI_MODEL;
+}
+
+function createGeminiClient(apiKeyOverride?: string): GoogleGenAI | null {
+  const apiKey = resolveGeminiApiKey(apiKeyOverride);
+  if (!apiKey) {
     return null;
   }
   return new GoogleGenAI({
@@ -126,15 +147,54 @@ async function startServer() {
     legacyHeaders: false,
   });
 
-  app.post('/api/classify', apiLimiter, async (req, res) => {
-    const ai = createGeminiClient();
+  app.get('/api/config/status', apiLimiter, (_req, res) => {
+    res.json({
+      geminiConfigured: Boolean(resolveGeminiApiKey()),
+      defaultModel: DEFAULT_GEMINI_MODEL,
+    });
+  });
+
+  app.post('/api/config/test-gemini', apiLimiter, async (req, res) => {
+    const headerKey = typeof req.headers['x-gemini-api-key'] === 'string'
+      ? req.headers['x-gemini-api-key']
+      : undefined;
+    const ai = createGeminiClient(headerKey);
     if (!ai) {
-      res.status(503).json({
-        error:
-          'GEMINI_API_KEY is not configured on the server. Please set it in Settings > Secrets.',
+      res.status(400).json({
+        error: 'No Gemini API key provided and GEMINI_API_KEY is not configured on the server.',
       });
       return;
     }
+
+    const model = resolveModelName(req.body?.model);
+    try {
+      await ai.interactions.create({
+        model,
+        input: 'Reply with OK.',
+        store: false,
+      });
+      res.json({ ok: true, model });
+    } catch (err) {
+      const { status, message } = formatGeminiError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  app.post('/api/classify', apiLimiter, async (req, res) => {
+    const headerKey = typeof req.headers['x-gemini-api-key'] === 'string'
+      ? req.headers['x-gemini-api-key']
+      : undefined;
+    const ai = createGeminiClient(headerKey);
+    if (!ai) {
+      res.status(503).json({
+        error:
+          'GEMINI_API_KEY is not configured. Add one in Settings → API Keys or set it in your server .env file.',
+      });
+      return;
+    }
+
+    const model = resolveModelName(req.body?.model);
+    const useGoogleSearch = req.body?.useGoogleSearch !== false;
 
     const rawFiles = req.body?.files;
     const rawRules = req.body?.rules;
@@ -219,10 +279,10 @@ async function startServer() {
     try {
       const interaction = await runWithRetry(() =>
         ai.interactions.create({
-          model: 'gemini-helium',
+          model,
           system_instruction: systemInstruction,
           input: `Classify these files into destination folders:\n${prompt}`,
-          tools: [{ type: 'google_search' }],
+          ...(useGoogleSearch ? { tools: [{ type: 'google_search' }] } : {}),
           generation_config: {
             thinking_level: 'low',
           },

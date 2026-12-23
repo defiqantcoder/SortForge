@@ -17,8 +17,10 @@ import {
   ChevronDown,
   Radio,
   Plus,
+  Settings,
 } from 'lucide-react';
 import {
+  ARCHIVE_FORMAT_OPTIONS,
   COMMON_WINDOWS_FOLDERS,
   DEFAULT_RULES,
   computePreFlightSummary,
@@ -26,6 +28,8 @@ import {
   isTauriRuntime,
   type AiClassificationMap,
   type AiMode,
+  type AppSettings,
+  type ArchiveFormat,
   type BatchLog,
   type ConflictMode,
   type FileKind,
@@ -39,6 +43,7 @@ import {
 import { PreviewTab } from './components/PreviewTab';
 import { RulesTab } from './components/RulesTab';
 import { LogTab, TreeTab } from './components/TreeAndLogTabs';
+import { SettingsModal } from './components/SettingsModal';
 
 type ActiveTab = 'preview' | 'tree' | 'rules' | 'log';
 
@@ -75,6 +80,10 @@ export default function App() {
   const [ollamaConfig, setOllamaConfig] = useState<OllamaConfig>(() =>
     fileEngine.loadOllamaConfig(),
   );
+  const [appSettings, setAppSettings] = useState<AppSettings>(() =>
+    fileEngine.loadSettings(),
+  );
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [conflictMode, setConflictMode] = useState<ConflictMode>('Rename');
   const [zipSubfolders, setZipSubfolders] = useState(false);
   const [zipIndividualExe, setZipIndividualExe] = useState(false);
@@ -167,10 +176,14 @@ export default function App() {
     fileEngine.saveSortedTreeLocal(sortedTree);
   }, [sortedTree]);
 
-  // Persist Ollama config
+  // Persist Ollama & app settings
   useEffect(() => {
     fileEngine.saveOllamaConfig(ollamaConfig);
   }, [ollamaConfig]);
+
+  useEffect(() => {
+    fileEngine.saveSettings(appSettings);
+  }, [appSettings]);
 
   // Start/stop native Tauri folder watcher when watchEnabled changes
   useEffect(() => {
@@ -208,7 +221,11 @@ export default function App() {
       try {
         const classifications =
           aiMode === 'gemini'
-            ? await fileEngine.classifyFilesWithGemini(files, rules, controller.signal)
+            ? await fileEngine.classifyFilesWithGemini(files, rules, controller.signal, {
+                apiKey: appSettings.geminiApiKey,
+                model: appSettings.geminiModel,
+                useGoogleSearch: appSettings.enableGoogleSearch,
+              })
             : await fileEngine.classifyFilesWithOllama(
                 files,
                 rules,
@@ -247,7 +264,7 @@ export default function App() {
       cancelled = true;
       controller.abort();
     };
-  }, [aiMode, files, rules, ollamaConfig, aiRunCounter, showToast]);
+  }, [aiMode, files, rules, ollamaConfig, appSettings, aiRunCounter, showToast]);
 
   const recordRecentFolder = useCallback((folderPath: string) => {
     setRecentFolders((prev) => {
@@ -351,8 +368,13 @@ export default function App() {
   ]);
 
   const preFlightSummary = useMemo(
-    () => computePreFlightSummary(dryRunPlan, { zipSubfolders, zipIndividualExe }),
-    [dryRunPlan, zipSubfolders, zipIndividualExe],
+    () =>
+      computePreFlightSummary(dryRunPlan, {
+        zipSubfolders,
+        zipIndividualExe,
+        archiveFormat: appSettings.archiveFormat,
+      }),
+    [dryRunPlan, zipSubfolders, zipIndividualExe, appSettings.archiveFormat],
   );
 
   const activeMoveCount = preFlightSummary.queuedFiles;
@@ -429,6 +451,7 @@ export default function App() {
       zipSubfolders,
       zipIndividualExe,
       baseDir,
+      archiveFormat: appSettings.archiveFormat,
     });
 
     const movedIds = new Set(batchLog.operations.map((o) => o.fileId));
@@ -467,6 +490,7 @@ export default function App() {
         zipSubfolders,
         zipIndividualExe,
         baseDir,
+        archiveFormat: appSettings.archiveFormat,
       });
       commitBatchToTreeAndLogs(batchLog, [incoming]);
       showToast(
@@ -660,6 +684,16 @@ export default function App() {
 
           <button
             type="button"
+            onClick={() => setSettingsOpen(true)}
+            aria-label="Open Settings"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer"
+          >
+            <Settings className="w-3.5 h-3.5 text-slate-300" />
+            <span className="hidden sm:inline">Settings</span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleLoadSample}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm shadow-indigo-500/25 transition cursor-pointer"
           >
@@ -828,6 +862,26 @@ export default function App() {
                   <option value="Rename">Rename (_copy)</option>
                   <option value="Skip">Skip Existing</option>
                   <option value="Overwrite">Overwrite</option>
+                </select>
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-[11px] text-slate-400">Compression Format</span>
+                <select
+                  value={appSettings.archiveFormat}
+                  onChange={(e) =>
+                    setAppSettings((s) => ({
+                      ...s,
+                      archiveFormat: e.target.value as ArchiveFormat,
+                    }))
+                  }
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-indigo-500"
+                >
+                  {ARCHIVE_FORMAT_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
                 </select>
               </label>
 
@@ -1000,6 +1054,36 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {/* Settings Modal */}
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        appSettings={appSettings}
+        onUpdateAppSettings={setAppSettings}
+        aiMode={aiMode}
+        onChangeAiMode={setAiMode}
+        ollamaConfig={ollamaConfig}
+        onUpdateOllamaConfig={setOllamaConfig}
+        conflictMode={conflictMode}
+        onChangeConflictMode={setConflictMode}
+        zipSubfolders={zipSubfolders}
+        onChangeZipSubfolders={setZipSubfolders}
+        zipIndividualExe={zipIndividualExe}
+        onChangeZipIndividualExe={setZipIndividualExe}
+        watchEnabled={watchEnabled}
+        onChangeWatchEnabled={setWatchEnabled}
+        watchBehavior={watchBehavior}
+        onChangeWatchBehavior={setWatchBehavior}
+        recentFolderCount={recentFolders.length}
+        onClearRecentFolders={() => {
+          fileEngine.clearRecentFolders();
+          setRecentFolders([]);
+          showToast('Cleared recent folders list.');
+        }}
+        onResetRules={handleResetDefaultRules}
+        onNotify={showToast}
+      />
     </div>
   );
 }
