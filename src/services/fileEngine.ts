@@ -240,9 +240,17 @@ export const STORAGE_KEYS = {
   settings: 'sortforge_settings_v1',
 } as const;
 
+export const ALLOWED_GEMINI_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-pro',
+  'gemini-2.0-flash',
+  'gemini-2.0-flash-lite',
+] as const;
+
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   geminiApiKey: '',
-  geminiModel: 'gemini-helium',
+  geminiModel: 'gemini-2.5-flash',
   enableGoogleSearch: true,
   archiveFormat: 'zip',
 };
@@ -1625,21 +1633,23 @@ export const fileEngine = {
     const validFormat = ARCHIVE_FORMAT_OPTIONS.some((o) => o.id === stored.archiveFormat)
       ? (stored.archiveFormat as ArchiveFormat)
       : DEFAULT_APP_SETTINGS.archiveFormat;
+    const storedModel =
+      typeof stored.geminiModel === 'string' ? stored.geminiModel.trim() : '';
+    const validModel = (ALLOWED_GEMINI_MODELS as readonly string[]).includes(storedModel)
+      ? storedModel
+      : DEFAULT_APP_SETTINGS.geminiModel;
     const loaded: AppSettings = {
       // Never persist or restore API keys from cleartext localStorage (session-only).
       geminiApiKey: '',
-      geminiModel:
-        typeof stored.geminiModel === 'string' && stored.geminiModel.trim()
-          ? stored.geminiModel
-          : DEFAULT_APP_SETTINGS.geminiModel,
+      geminiModel: validModel,
       enableGoogleSearch:
         typeof stored.enableGoogleSearch === 'boolean'
           ? stored.enableGoogleSearch
           : DEFAULT_APP_SETTINGS.enableGoogleSearch,
       archiveFormat: validFormat,
     };
-    // Scrub any legacy key that may have been stored by an earlier version.
-    if ('geminiApiKey' in stored && stored.geminiApiKey) {
+    // Scrub any legacy key or invalid model name stored by an earlier version.
+    if (('geminiApiKey' in stored && stored.geminiApiKey) || storedModel !== validModel) {
       writeLocalStorage(STORAGE_KEYS.settings, {
         geminiModel: loaded.geminiModel,
         enableGoogleSearch: loaded.enableGoogleSearch,

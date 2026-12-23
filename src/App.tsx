@@ -238,7 +238,10 @@ export default function App() {
         if (!cancelled) {
           setAiOverrides(classifications);
           const count = Object.keys(classifications).length;
-          const label = aiMode === 'gemini' ? 'Gemini' : `Ollama (${ollamaConfig.model})`;
+          const label =
+            aiMode === 'gemini'
+              ? `Gemini (${appSettings.geminiModel})`
+              : `Ollama (${ollamaConfig.model})`;
           showToast(
             `${label} classified ${count} file${count !== 1 ? 's' : ''} with confidence scores.`,
           );
@@ -839,7 +842,11 @@ export default function App() {
                 {aiMode !== 'off' && isClassifyingAi && (
                   <span className="inline-flex items-center gap-1.5 text-indigo-300">
                     <Loader2 className="w-3 h-3 animate-spin shrink-0" />
-                    Classifying via {aiMode === 'gemini' ? 'Gemini' : `Ollama (${ollamaConfig.model})`}...
+                    Classifying via{' '}
+                    {aiMode === 'gemini'
+                      ? `Gemini (${appSettings.geminiModel})`
+                      : `Ollama (${ollamaConfig.model})`}
+                    ...
                   </span>
                 )}
                 {aiMode !== 'off' && !isClassifyingAi && aiError && (
@@ -847,7 +854,8 @@ export default function App() {
                 )}
                 {aiMode === 'gemini' && !isClassifyingAi && !aiError && (
                   <span>
-                    Live Gemini API filename, snippet &amp; PE metadata classification enabled.
+                    Live Gemini ({appSettings.geminiModel}) filename, snippet &amp; PE metadata
+                    classification enabled.
                   </span>
                 )}
                 {aiMode === 'ollama' && !isClassifyingAi && !aiError && (

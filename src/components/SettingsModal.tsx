@@ -17,6 +17,7 @@ import {
   Radio,
 } from 'lucide-react';
 import {
+  ALLOWED_GEMINI_MODELS,
   ARCHIVE_FORMAT_OPTIONS,
   DEFAULT_APP_SETTINGS,
   DEFAULT_OLLAMA_CONFIG,
@@ -296,13 +297,17 @@ export function SettingsModal({
             <div className="grid sm:grid-cols-2 gap-3 pt-1">
               <label className="block space-y-1">
                 <span className="text-[11px] font-medium text-slate-300">Gemini Model</span>
-                <input
-                  type="text"
+                <select
                   value={draftModel}
                   onChange={(e) => setDraftModel(e.target.value)}
-                  placeholder={DEFAULT_APP_SETTINGS.geminiModel}
                   className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-indigo-500"
-                />
+                >
+                  {ALLOWED_GEMINI_MODELS.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
               </label>
 
               <div className="flex items-end gap-2">
