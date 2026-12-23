@@ -10,6 +10,7 @@
 export type FileKind = 'document' | 'executable';
 export type AiMode = 'off' | 'gemini' | 'ollama';
 export type ConflictMode = 'Rename' | 'Skip' | 'Overwrite';
+export type SubfolderMode = 'keep-together' | 'root-only' | 'flatten';
 export type ArchiveFormat = 'zip' | 'zip-store' | '7z' | 'tar.gz';
 
 export interface ArchiveFormatOption {
@@ -174,6 +175,89 @@ export interface UnzipRecursiveResult {
   errors: string[];
 }
 
+const PROJECT_BUNDLE_MARKERS = new Set([
+  '.git',
+  'package.json',
+  'cargo.toml',
+  'pyproject.toml',
+  'requirements.txt',
+  'go.mod',
+  'cmakelists.txt',
+  'makefile',
+]);
+
+const PORTABLE_SUPPORT_EXTS = new Set([
+  '.dll',
+  '.sys',
+  '.so',
+  '.dylib',
+  '.ini',
+  '.cfg',
+  '.conf',
+  '.json',
+  '.xml',
+  '.yaml',
+  '.yml',
+  '.toml',
+  '.dat',
+  '.bin',
+  '.img',
+  '.iso',
+  '.efi',
+  '.pak',
+  '.lib',
+]);
+
+/**
+ * Detects subfolders that are self-contained portable apps (like Ventoy) or
+ * project/repository directories whose contents must not be split apart.
+ */
+function computeProtectedBundleFolders(files: File[]): Map<string, string> {
+  const folderFiles = new Map<string, { names: string[]; exts: string[]; hasSubdir: boolean }>();
+
+  for (const f of files) {
+    const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || '';
+    const parts = rel.split('/').filter(Boolean);
+    if (parts.length <= 2) continue; // root-level file, not inside a subfolder
+
+    // Mark every ancestor subfolder beneath the uploaded root.
+    for (let i = 1; i < parts.length - 1; i++) {
+      const folderKey = parts.slice(1, i + 1).join('/');
+      let info = folderFiles.get(folderKey);
+      if (!info) {
+        info = { names: [], exts: [], hasSubdir: false };
+        folderFiles.set(folderKey, info);
+      }
+      if (i < parts.length - 2) {
+        info.hasSubdir = true;
+      } else {
+        const lower = f.name.toLowerCase();
+        const ext = lower.includes('.') ? '.' + lower.split('.').pop()! : '';
+        info.names.push(lower);
+        info.exts.push(ext);
+      }
+    }
+  }
+
+  const reasons = new Map<string, string>();
+  for (const [folderKey, info] of folderFiles.entries()) {
+    const isProject = info.names.some(
+      (n) => PROJECT_BUNDLE_MARKERS.has(n) || n.endsWith('.sln') || n.endsWith('.csproj'),
+    );
+    if (isProject) {
+      reasons.set(folderKey, 'Kept together (project/repository folder)');
+      continue;
+    }
+    const hasExe = info.exts.some((e) => e === '.exe' || e === '.msi');
+    const hasSupport = info.exts.some((e) => PORTABLE_SUPPORT_EXTS.has(e));
+    if (hasExe && (hasSupport || info.hasSubdir)) {
+      reasons.set(folderKey, 'Kept together (portable app / multi-file bundle)');
+    }
+  }
+
+  return reasons;
+}
+
 export function isArchiveFilename(name: string): boolean {
   const lower = name.trim().toLowerCase();
   return (
@@ -202,6 +286,7 @@ export interface AppSettings {
   enableGoogleSearch: boolean;
   archiveFormat: ArchiveFormat;
   includeSubfolders: boolean;
+  subfolderMode: SubfolderMode;
 }
 
 export interface GeminiClassifyOptions {
@@ -247,6 +332,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   enableGoogleSearch: true,
   archiveFormat: 'zip',
   includeSubfolders: true,
+  subfolderMode: 'keep-together',
 };
 
 export const COMMON_WINDOWS_FOLDERS = [
@@ -1055,6 +1141,9 @@ export const fileEngine = {
       const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || '';
       return rel.split('/').filter(Boolean).length <= 2;
     });
+    const bundleReasons = includeSubfolders
+      ? computeProtectedBundleFolders(rawArr)
+      : new Map<string, string>();
     const arr = rawArr.slice(0, 120);
     return Promise.all(
       arr.map(async (f, idx): Promise<ScannedFile> => {
@@ -1068,7 +1157,17 @@ export const fileEngine = {
           ? '.' + f.name.split('.').pop()!.toLowerCase()
           : '';
         const isExe = ext === '.exe' || ext === '.msi';
-        const protectedReason = detectProtectedReason(f.name);
+        let protectedReason = detectProtectedReason(f.name);
+        if (!protectedReason && subParts.length > 0) {
+          for (let i = 1; i <= subParts.length; i++) {
+            const ancestorKey = subParts.slice(0, i).join('/');
+            const reason = bundleReasons.get(ancestorKey);
+            if (reason) {
+              protectedReason = reason;
+              break;
+            }
+          }
+        }
         const sha256 = await computeBrowserSha256(f);
 
         let snippet: string | null = null;
@@ -1652,6 +1751,14 @@ export const fileEngine = {
         typeof stored.includeSubfolders === 'boolean'
           ? stored.includeSubfolders
           : DEFAULT_APP_SETTINGS.includeSubfolders,
+      subfolderMode:
+        stored.subfolderMode === 'keep-together' ||
+        stored.subfolderMode === 'root-only' ||
+        stored.subfolderMode === 'flatten'
+          ? stored.subfolderMode
+          : stored.includeSubfolders === false
+            ? 'root-only'
+            : DEFAULT_APP_SETTINGS.subfolderMode,
     };
   },
 

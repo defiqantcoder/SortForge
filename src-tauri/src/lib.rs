@@ -1162,7 +1162,7 @@ pub mod commands {
 
         let mut scanned = Vec::new();
         let mut idx = 0usize;
-        scan_dir_recursive(&dir_path, &mut scanned, &mut idx);
+        scan_dir_recursive(&dir_path, true, None, &mut scanned, &mut idx);
 
         scanned.sort_by(|a, b| {
             a.current_path
@@ -1676,16 +1676,90 @@ pub use commands::{
     scan_folder_recursive, start_watch_folder, stop_watch_folder, undo_batch, undo_nested_archives,
 };
 
-fn scan_dir_recursive(dir: &Path, out: &mut Vec<ScannedFile>, idx: &mut usize) {
+/// Detects whether a *subfolder* is a self-contained app/portable bundle
+/// (such as Ventoy) or a code/project directory whose files must stay together.
+fn detect_bundle_folder_reason(dir: &Path) -> Option<String> {
+    let entries = fs::read_dir(dir).ok()?;
+    let mut has_executable = false;
+    let mut has_support_file = false;
+    let mut has_subdir = false;
+
+    const PROJECT_MARKERS: &[&str] = &[
+        ".git",
+        "package.json",
+        "cargo.toml",
+        "pyproject.toml",
+        "requirements.txt",
+        "go.mod",
+        "cmakelists.txt",
+        "makefile",
+    ];
+    const SUPPORT_EXTS: &[&str] = &[
+        "dll", "sys", "so", "dylib", "ini", "cfg", "conf", "json", "xml", "yaml", "yml", "toml",
+        "dat", "bin", "img", "iso", "efi", "pak", "lib",
+    ];
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+
+        if PROJECT_MARKERS.contains(&name.as_str())
+            || name.ends_with(".sln")
+            || name.ends_with(".csproj")
+        {
+            return Some("Kept together (project/repository folder)".to_string());
+        }
+
+        if path.is_dir() {
+            has_subdir = true;
+            continue;
+        }
+
+        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            let ext_lower = ext.to_lowercase();
+            if ext_lower == "exe" || ext_lower == "msi" {
+                has_executable = true;
+            } else if SUPPORT_EXTS.contains(&ext_lower.as_str()) {
+                has_support_file = true;
+            }
+        }
+    }
+
+    if has_executable && (has_support_file || has_subdir) {
+        return Some("Kept together (portable app / multi-file bundle)".to_string());
+    }
+
+    None
+}
+
+fn scan_dir_recursive(
+    dir: &Path,
+    is_root: bool,
+    inherited_bundle_reason: Option<&str>,
+    out: &mut Vec<ScannedFile>,
+    idx: &mut usize,
+) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
+    let detected = if !is_root && inherited_bundle_reason.is_none() {
+        detect_bundle_folder_reason(dir)
+    } else {
+        None
+    };
+    let bundle_reason: Option<&str> = inherited_bundle_reason.or(detected.as_deref());
+
     let dir_str = dir.to_string_lossy().to_string();
     for entry in entries.flatten() {
         let p = entry.path();
         if p.is_dir() {
-            scan_dir_recursive(&p, out, idx);
-        } else if let Some(item) = scan_single_file(&p, &dir_str, *idx) {
+            scan_dir_recursive(&p, false, bundle_reason, out, idx);
+        } else if let Some(mut item) = scan_single_file(&p, &dir_str, *idx) {
+            if item.protected_reason.is_none() {
+                if let Some(reason) = bundle_reason {
+                    item.protected_reason = Some(reason.to_string());
+                }
+            }
             *idx += 1;
             out.push(item);
         }

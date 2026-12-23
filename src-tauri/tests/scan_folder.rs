@@ -328,3 +328,35 @@ fn scan_folder_recursive_walks_nested_subfolders_with_exact_parent_paths() {
         dir.path().join("SubA").join("Deep").to_string_lossy()
     );
 }
+
+#[test]
+fn scan_folder_recursive_keeps_portable_app_and_project_bundles_together() {
+    use sortforge_lib::scan_folder_recursive;
+
+    let dir = tempdir().unwrap();
+    write(dir.path(), "Tax_Return.pdf", b"root file");
+    // Simulate a portable app bundle like Ventoy.
+    write(dir.path(), "ventoy-1.0.99/Ventoy2Disk.exe", b"MZ ventoy");
+    write(dir.path(), "ventoy-1.0.99/ventoy.json", b"{}");
+    write(dir.path(), "ventoy-1.0.99/plugin/theme.txt", b"theme");
+    // Simulate a code project folder.
+    write(dir.path(), "my-app/package.json", b"{}");
+    write(dir.path(), "my-app/src/index.ts", b"console.log(1)");
+
+    let files = scan_folder_recursive(dir.path().to_string_lossy().to_string()).unwrap();
+
+    // Root file is free to be organized.
+    assert_eq!(find(&files, "Tax_Return.pdf").protected_reason, None);
+
+    // Every file inside ventoy (including nested plugin/) must stay protected together.
+    for name in ["Ventoy2Disk.exe", "ventoy.json", "theme.txt"] {
+        let reason = find(&files, name).protected_reason.as_deref().unwrap();
+        assert!(reason.contains("Kept together"), "{name}: {reason}");
+    }
+
+    // Every file inside the project folder must also stay protected together.
+    for name in ["package.json", "index.ts"] {
+        let reason = find(&files, name).protected_reason.as_deref().unwrap();
+        assert!(reason.contains("project/repository"), "{name}: {reason}");
+    }
+}

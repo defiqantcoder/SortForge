@@ -27,6 +27,7 @@ import {
   type ConflictMode,
   type OllamaConfig,
   type ServerConfigStatus,
+  type SubfolderMode,
   type WatchModeBehavior,
 } from '../services/fileEngine';
 
@@ -480,19 +481,26 @@ export function SettingsModal({
             </label>
 
             <div className="space-y-2 pt-1">
-              <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer">
-                <span>Include subfolders when scanning</span>
-                <input
-                  type="checkbox"
-                  checked={appSettings.includeSubfolders}
-                  onChange={(e) =>
+              <label className="block space-y-1">
+                <span className="text-[11px] text-slate-400">Subfolder Handling</span>
+                <select
+                  value={appSettings.subfolderMode}
+                  onChange={(e) => {
+                    const mode = e.target.value as SubfolderMode;
                     onUpdateAppSettings({
                       ...appSettings,
-                      includeSubfolders: e.target.checked,
-                    })
-                  }
-                  className="accent-indigo-500 w-4 h-4 rounded"
-                />
+                      subfolderMode: mode,
+                      includeSubfolders: mode !== 'root-only',
+                    });
+                  }}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-indigo-500"
+                >
+                  <option value="keep-together">
+                    Keep app/project folders together (e.g. Ventoy) — Recommended
+                  </option>
+                  <option value="root-only">Ignore subfolders (root files only)</option>
+                  <option value="flatten">Flatten all subfolders (move files out)</option>
+                </select>
               </label>
               <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer">
                 <span>Zip sorted subfolders</span>

@@ -281,7 +281,10 @@ export default function App() {
     setBaseDir(folderPath);
     setFolderMenuOpen(false);
     recordRecentFolder(folderPath);
-    const scanned = await fileEngine.scanFolder(folderPath, appSettings.includeSubfolders);
+    const scanned = await fileEngine.scanFolder(
+      folderPath,
+      appSettings.subfolderMode !== 'root-only',
+    );
     setFiles(scanned);
     setExcludedIds(new Set());
     setManualOverrides({});
