@@ -11,3 +11,6 @@ coverage/
 src-tauri/target/
 src-tauri/gen/schemas/
 
+# Source bundle output
+sortforge_code.txt
+

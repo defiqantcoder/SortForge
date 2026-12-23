@@ -12,7 +12,8 @@
     "lint": "tsc --noEmit",
     "test": "tsx --test \"src/**/*.test.ts\"",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "bundle": "node scripts/bundle-source.mjs"
   },
   "dependencies": {
     "@google/genai": "^3.12.0",
