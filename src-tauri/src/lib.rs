@@ -613,6 +613,78 @@ fn move_file_safely(src: &Path, dst: &Path) -> Result<(), String> {
     }
 }
 
+/// Validates that `name` is a single normal filename with no path separators,
+/// traversal (`..`), null bytes, or drive prefixes.
+fn validate_single_filename(name: &str) -> Result<&str, String> {
+    if name.is_empty() || name.contains('\0') || name.contains('/') || name.contains('\\') {
+        return Err(format!("Rejected unsafe filename: '{}'", name));
+    }
+    let mut comps = Path::new(name).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) => Ok(name),
+        _ => Err(format!("Rejected unsafe filename: '{}'", name)),
+    }
+}
+
+/// Atomically writes `contents` to `target` by writing + fsyncing a unique
+/// sibling temp file in the same directory and renaming it into place.
+fn write_file_atomic(target: &Path, contents: &[u8]) -> Result<(), String> {
+    ensure_parent_dir(target)?;
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".to_string());
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{}.{}.{}.tmp", file_name, std::process::id(), seq));
+
+    let write_res = (|| -> io::Result<()> {
+        let mut f = File::create(&tmp_path)?;
+        f.write_all(contents)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "Failed to write temporary file {}: {}",
+            tmp_path.display(),
+            e
+        ));
+    }
+
+    if let Err(e) = fs::rename(&tmp_path, target) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "Failed to atomically replace {}: {}",
+            target.display(),
+            e
+        ));
+    }
+    Ok(())
+}
+
+fn read_limited_bytes(reader: &mut dyn Read, total_bytes: &mut u64) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("Failed reading archive stream: {}", e))?;
+        if n == 0 {
+            break;
+        }
+        *total_bytes = total_bytes.saturating_add(n as u64);
+        if *total_bytes > MAX_TOTAL_EXTRACTED_BYTES {
+            return Err("Extraction aborted: total size limit (2 GiB) exceeded".to_string());
+        }
+        out.extend_from_slice(&buf[..n]);
+    }
+    Ok(out)
+}
+
 fn ensure_parent_dir(path: &Path) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
@@ -985,20 +1057,8 @@ fn extract_zip_entry(
         .by_index(entry_index)
         .map_err(|e| format!("Failed to locate entry {} in zip: {}", entry_name, e))?;
 
-    if let Some(parent) = target_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create restore dir {}: {}", parent.display(), e))?;
-    }
-
-    let mut out = File::create(target_path).map_err(|e| {
-        format!(
-            "Failed to create restored file {}: {}",
-            target_path.display(),
-            e
-        )
-    })?;
-    io::copy(&mut entry, &mut out)
-        .map_err(|e| format!("Failed to extract {} from zip: {}", entry_name, e))?;
+    let mut total_bytes = 0u64;
+    write_limited_file(&mut entry, target_path, &mut total_bytes)?;
     Ok(())
 }
 
@@ -1025,10 +1085,8 @@ fn extract_nested_zip_entry(
     let mut outer_entry = outer
         .by_name(outer_entry_name)
         .map_err(|e| format!("Failed to locate {} in outer zip: {}", outer_entry_name, e))?;
-    let mut nested_bytes = Vec::new();
-    outer_entry
-        .read_to_end(&mut nested_bytes)
-        .map_err(|e| format!("Failed to read nested zip {}: {}", outer_entry_name, e))?;
+    let mut total_bytes = 0u64;
+    let nested_bytes = read_limited_bytes(&mut outer_entry, &mut total_bytes)?;
 
     let mut inner = ZipArchive::new(io::Cursor::new(nested_bytes))
         .map_err(|e| format!("Failed to parse nested zip {}: {}", outer_entry_name, e))?;
@@ -1036,25 +1094,7 @@ fn extract_nested_zip_entry(
         .by_index(0)
         .map_err(|e| format!("Nested zip {} is empty: {}", outer_entry_name, e))?;
 
-    if let Some(parent) = target_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create restore dir {}: {}", parent.display(), e))?;
-    }
-
-    let mut out = File::create(target_path).map_err(|e| {
-        format!(
-            "Failed to create restored file {}: {}",
-            target_path.display(),
-            e
-        )
-    })?;
-    io::copy(&mut inner_entry, &mut out).map_err(|e| {
-        format!(
-            "Failed to write restored file {}: {}",
-            target_path.display(),
-            e
-        )
-    })?;
+    write_limited_file(&mut inner_entry, target_path, &mut total_bytes)?;
     Ok(())
 }
 
@@ -1071,8 +1111,7 @@ fn read_log_file(log_path: &Path) -> Vec<BatchLog> {
 fn write_log_file(log_path: &Path, logs: &[BatchLog]) -> Result<(), String> {
     let serialized = serde_json::to_string_pretty(logs)
         .map_err(|e| format!("Failed to serialize move log JSON: {}", e))?;
-    fs::write(log_path, serialized)
-        .map_err(|e| format!("Failed to write move log {}: {}", log_path.display(), e))
+    write_file_atomic(log_path, serialized.as_bytes())
 }
 
 fn cleanup_empty_parents(start: &Path, stop_at: &Path) {
@@ -1202,13 +1241,13 @@ pub mod commands {
             .map_err(|e| format!("Failed to parse rules JSON: {}", e))
     }
 
-    /// Saves sorting rules to `<dir>/sortforge_rules.json`, creating `dir` if needed.
+    /// Saves sorting rules to `<dir>/sortforge_rules.json` atomically, creating `dir` if needed.
     pub fn save_rules_to_dir(dir: &Path, rules: &[SortingRule]) -> Result<(), String> {
         fs::create_dir_all(dir).map_err(|e| format!("Failed to create app data dir: {}", e))?;
         let rules_path = dir.join(RULES_FILENAME);
         let serialized = serde_json::to_string_pretty(rules)
             .map_err(|e| format!("Failed to serialize rules: {}", e))?;
-        fs::write(&rules_path, serialized).map_err(|e| format!("Failed to write rules file: {}", e))
+        write_file_atomic(&rules_path, serialized.as_bytes())
     }
 
     fn app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -1334,7 +1373,9 @@ pub mod commands {
                 let mut used_entries: HashSet<String> = HashSet::new();
 
                 for item in items {
-                    let src_path = PathBuf::from(&item.current_path).join(&item.name);
+                    let safe_src_name = validate_single_filename(&item.name)?;
+                    let safe_final_name = validate_single_filename(&item.final_name)?;
+                    let src_path = PathBuf::from(&item.current_path).join(safe_src_name);
                     if !src_path.is_file() {
                         return Err(format!("Source file missing: {}", src_path.display()));
                     }
@@ -1344,9 +1385,9 @@ pub mod commands {
                     let entry_name = unique_entry_name(
                         &mut used_entries,
                         &if should_zip_exe {
-                            format!("{}{}", item.final_name, archive_ext)
+                            format!("{}{}", safe_final_name, archive_ext)
                         } else {
-                            item.final_name.clone()
+                            safe_final_name.to_string()
                         },
                     );
 
@@ -1385,7 +1426,9 @@ pub mod commands {
                     continue;
                 }
 
-                let src_path = PathBuf::from(&item.current_path).join(&item.name);
+                let safe_src_name = validate_single_filename(&item.name)?;
+                let safe_final_name = validate_single_filename(&item.final_name)?;
+                let src_path = PathBuf::from(&item.current_path).join(safe_src_name);
                 if !src_path.is_file() {
                     return Err(format!("Source file missing: {}", src_path.display()));
                 }
@@ -1401,9 +1444,9 @@ pub mod commands {
 
                 let should_zip_exe = options.zip_individual_exe && item.file_type == "executable";
                 let output_file_name = if should_zip_exe {
-                    format!("{}{}", item.final_name, archive_ext)
+                    format!("{}{}", safe_final_name, archive_ext)
                 } else {
-                    item.final_name.clone()
+                    safe_final_name.to_string()
                 };
 
                 // Conflict handling: "Overwrite" replaces an existing target; every
@@ -1772,6 +1815,9 @@ fn extract_archive_safely(
                 if entry.is_dir() {
                     continue;
                 }
+                if entry.is_symlink() {
+                    return Err("Rejected symlink entry in zip archive".to_string());
+                }
                 let entry_name = entry
                     .name()
                     .map_err(|e| format!("Invalid zip entry name: {}", e))?
@@ -1800,23 +1846,26 @@ fn extract_archive_safely(
             let mut reader =
                 sevenz_rust2::ArchiveReader::open(archive_path, sevenz_rust2::Password::empty())
                     .map_err(|e| format!("Failed to open 7z: {}", e))?;
-            let entry_names: Vec<String> = reader
+            let entries_meta: Vec<(String, u64)> = reader
                 .archive()
                 .files
                 .iter()
                 .filter(|f| !f.is_directory())
-                .map(|f| f.name().to_string())
+                .map(|f| (f.name().to_string(), f.size()))
                 .collect();
 
             let is_single_wrapped =
-                entry_names.len() == 1 && entry_names[0].eq_ignore_ascii_case(stem);
+                entries_meta.len() == 1 && entries_meta[0].0.eq_ignore_ascii_case(stem);
             let target_root = if is_single_wrapped {
                 parent_dir.to_path_buf()
             } else {
                 safe_join_relative(parent_dir, stem)?
             };
 
-            for entry_name in entry_names {
+            for (entry_name, declared_size) in entries_meta {
+                if total_bytes.saturating_add(declared_size) > MAX_TOTAL_EXTRACTED_BYTES {
+                    return Err("Extraction aborted: total size limit (2 GiB) exceeded".to_string());
+                }
                 let target_path = resolve_extract_target(&target_root, &entry_name)?;
                 let bytes = reader
                     .read_file(&entry_name)
@@ -1831,24 +1880,26 @@ fn extract_archive_safely(
             let gz = flate2::read::GzDecoder::new(file);
             let mut archive = tar::Archive::new(gz);
             let mut entries_list: Vec<(String, Vec<u8>)> = Vec::new();
+            let mut read_budget = *total_bytes;
             for entry_res in archive
                 .entries()
                 .map_err(|e| format!("Failed to read tar.gz entries: {}", e))?
             {
                 let mut entry =
                     entry_res.map_err(|e| format!("Failed reading tar.gz entry: {}", e))?;
-                if entry.header().entry_type().is_dir() {
+                let etype = entry.header().entry_type();
+                if etype.is_dir() {
                     continue;
+                }
+                if !etype.is_file() {
+                    return Err("Rejected non-regular file entry in tar.gz archive".to_string());
                 }
                 let entry_name = entry
                     .path()
                     .map_err(|e| format!("Invalid tar.gz entry path: {}", e))?
                     .to_string_lossy()
                     .to_string();
-                let mut data = Vec::new();
-                entry
-                    .read_to_end(&mut data)
-                    .map_err(|e| format!("Failed reading {} from tar.gz: {}", entry_name, e))?;
+                let data = read_limited_bytes(&mut entry, &mut read_budget)?;
                 entries_list.push((entry_name, data));
             }
 
@@ -2002,6 +2053,40 @@ mod tests {
             .read_to_end(&mut buf)
             .unwrap();
         assert_eq!(buf, b"MZ payload");
+    }
+
+    #[test]
+    fn validate_single_filename_rejects_traversal_and_separators() {
+        assert_eq!(
+            validate_single_filename("report.pdf").unwrap(),
+            "report.pdf"
+        );
+        assert!(validate_single_filename("").is_err());
+        assert!(validate_single_filename("..").is_err());
+        assert!(validate_single_filename("../escape.txt").is_err());
+        assert!(validate_single_filename("sub/file.txt").is_err());
+        assert!(validate_single_filename("sub\\file.txt").is_err());
+        assert!(validate_single_filename("bad\0name.txt").is_err());
+    }
+
+    #[test]
+    fn write_file_atomic_replaces_existing_without_leaving_temp_files() {
+        let dir = tempdir().unwrap();
+        let target = dir.path().join("sortforge_move_log.json");
+        write_file_atomic(&target, b"[1]").unwrap();
+        write_file_atomic(&target, b"[1, 2]").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"[1, 2]");
+
+        let leftover_tmps: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftover_tmps.is_empty(),
+            "temp files leaked: {:?}",
+            leftover_tmps
+        );
     }
 
     #[test]

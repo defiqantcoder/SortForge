@@ -458,3 +458,23 @@ fn executes_and_undoes_7z_and_tar_gz_and_zip_store_batches() {
         assert_eq!(fs::read(base.join("tool.exe")).unwrap(), payload);
     }
 }
+
+#[test]
+fn rejects_path_traversal_in_item_name_and_final_name() {
+    let dir = tempdir().unwrap();
+    let base = dir.path().join("base");
+    fs::create_dir(&base).unwrap();
+    write(&base, "ok.txt", b"safe");
+
+    let mut bad_final = item(&base, "ok.txt", "Documents", "Move");
+    bad_final.final_name = "../escape.txt".into();
+    let err = execute_sort_batch(vec![bad_final], options(&base, false, false)).unwrap_err();
+    assert!(err.contains("unsafe filename"), "{err}");
+    assert!(!dir.path().join("escape.txt").exists());
+    assert!(base.join("ok.txt").exists());
+
+    let mut bad_src = item(&base, "../outside.txt", "Documents", "Move");
+    bad_src.final_name = "ok.txt".into();
+    let err = execute_sort_batch(vec![bad_src], options(&base, false, false)).unwrap_err();
+    assert!(err.contains("unsafe filename"), "{err}");
+}
