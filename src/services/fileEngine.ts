@@ -269,6 +269,71 @@ export const DEFAULT_RULES: SortingRule[] = [
     keywords: ['cheatsheet', 'tokio', 'rust', 'guide', 'manual', 'docs'],
     enabled: true,
   },
+  {
+    id: 'r-legal',
+    kind: 'document',
+    category: 'Legal',
+    keywords: ['contract', 'nda', 'agreement', 'terms', 'policy', 'license', 'deed'],
+    enabled: true,
+  },
+  {
+    id: 'r-sheet',
+    kind: 'document',
+    category: 'Spreadsheets',
+    keywords: ['.xlsx', '.xls', '.csv', '.ods', 'spreadsheet', 'workbook'],
+    enabled: true,
+  },
+  {
+    id: 'r-slides',
+    kind: 'document',
+    category: 'Presentations',
+    keywords: ['.pptx', '.ppt', '.key', '.odp', 'slides', 'deck', 'presentation'],
+    enabled: true,
+  },
+  {
+    id: 'r-edu',
+    kind: 'document',
+    category: 'Education',
+    keywords: ['syllabus', 'lecture', 'homework', 'essay', 'thesis', 'exam', 'transcript'],
+    enabled: true,
+  },
+  // Media & Creative Rules
+  {
+    id: 'r-img',
+    kind: 'document',
+    category: 'Images',
+    keywords: ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.heic', '.raw', 'screenshot'],
+    enabled: true,
+  },
+  {
+    id: 'r-vid',
+    kind: 'document',
+    category: 'Videos',
+    keywords: ['.mp4', '.mkv', '.mov', '.avi', '.webm', 'recording'],
+    enabled: true,
+  },
+  {
+    id: 'r-aud',
+    kind: 'document',
+    category: 'Audio',
+    keywords: ['.mp3', '.wav', '.flac', '.m4a', '.ogg', '.aac', 'podcast'],
+    enabled: true,
+  },
+  // Archives & Developer Files
+  {
+    id: 'r-arch',
+    kind: 'document',
+    category: 'Archives',
+    keywords: ['.zip', '.7z', '.rar', '.tar', '.gz', '.iso', 'backup'],
+    enabled: true,
+  },
+  {
+    id: 'r-code',
+    kind: 'document',
+    category: 'Code',
+    keywords: ['.ts', '.tsx', '.js', '.py', '.rs', '.go', '.java', '.sql', '.json', '.yaml', '.toml'],
+    enabled: true,
+  },
   // Executable Rules
   {
     id: 'r-sec',
@@ -303,6 +368,20 @@ export const DEFAULT_RULES: SortingRule[] = [
     kind: 'executable',
     category: 'Utilities',
     keywords: ['7-zip', '7z', 'winrar', 'rufus', 'powertoys', 'driver'],
+    enabled: true,
+  },
+  {
+    id: 'r-dev',
+    kind: 'executable',
+    category: 'DevTools',
+    keywords: ['git', 'docker', 'node', 'python', 'rustup', 'postman', 'terminal', 'cursor', 'jetbrains'],
+    enabled: true,
+  },
+  {
+    id: 'r-browser',
+    kind: 'executable',
+    category: 'Browsers',
+    keywords: ['chrome', 'firefox', 'brave', 'edge', 'opera', 'vivaldi', 'browser'],
     enabled: true,
   },
 ];
@@ -1187,17 +1266,29 @@ export const fileEngine = {
 
     const matchingRules = rules.filter((r) => r.enabled && r.kind === file.type);
 
+    const fileExt = file.ext.toLowerCase();
     for (const rule of matchingRules) {
-      const matchedKeywords = rule.keywords.filter(
-        (kw) => kw.trim() && haystack.includes(kw.toLowerCase().trim()),
-      );
+      const matchedKeywords = rule.keywords.filter((kw) => {
+        const cleaned = kw.toLowerCase().trim();
+        if (!cleaned) return false;
+        // Entries starting with '.' match the exact file extension (avoiding .js matching .json).
+        if (cleaned.startsWith('.')) {
+          return fileExt === cleaned;
+        }
+        return haystack.includes(cleaned);
+      });
       if (matchedKeywords.length > 0) {
         const prefix = file.type === 'executable' ? 'Executables' : 'Documents';
+        const extMatched = matchedKeywords.some((k) => k.trim().startsWith('.'));
         const confidence: ConfidenceLevel =
-          matchedKeywords.length >= 2 || Boolean(file.peMetadata?.ProductName) ? 'High' : 'Medium';
+          matchedKeywords.length >= 2 || extMatched || Boolean(file.peMetadata?.ProductName)
+            ? 'High'
+            : 'Medium';
         return {
           destination: `${prefix}/${rule.category}`,
-          reason: `Keyword match (${rule.category})`,
+          reason: extMatched
+            ? `File extension match (${rule.category})`
+            : `Keyword match (${rule.category})`,
           confidence,
         };
       }
